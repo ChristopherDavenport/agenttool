@@ -17,6 +17,12 @@ versions may break the API.
   output back by lines or by pattern. Both moved here from dax, so any
   harness can offer them; the cut note no longer says "with the
   session".
+- Added: a tool can fit its own result to the harness's limit.
+  `harness.Cap` puts the limit on the call's context
+  (`ContextWithOutputLimit`), bound to that call, and a tool reads it
+  with `OutputLimit`; a result that fits is sent as the tool made it.
+  `harness.Keep` keeps the whole and returns the note naming it, and
+  `harness.Cut` is `Cap`'s own cut, for a tool to apply to one part.
 
 ## v0.0.32 - 2026-12-05
 

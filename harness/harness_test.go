@@ -179,6 +179,81 @@ func TestCapLeavesWhatItShould(t *testing.T) {
 	}
 }
 
+// tailer is a tool that fits its own result to the harness's limit: it
+// keeps the last lines of a log, which a middle cut would split, and
+// keeps the whole with harness.Keep. over makes it overshoot by n bytes.
+func tailer(log string, over int, sawLimit *int) agenttool.Tool {
+	return agenttool.New("tail", "the end of a log", func(ctx context.Context, _ agenttool.NoArgs) (string, error) {
+		limit, ok := agenttool.OutputLimit(ctx)
+		if sawLimit != nil {
+			*sawLimit = limit
+		}
+		if !ok || len(log) <= limit {
+			return log, nil
+		}
+		note := "[earlier lines left out; " + harness.Keep(ctx, log) + "]\n"
+		tail := log[len(log)-(limit-len(note))+over:]
+		if over > 0 {
+			tail = strings.Repeat("x", 2*over) + tail
+		}
+		return note + tail, nil
+	})
+}
+
+// A tool that fits its result to the limit Cap puts on its context is
+// sent its own cut unchanged, with the whole kept under the note's id;
+// one that still runs over is cut by the harness.
+func TestCapLetsTheToolFitItsOwnResult(t *testing.T) {
+	st := &store{}
+	ctx := agenttool.ContextWithOutputs(context.Background(), st)
+	log := strings.Repeat("line of the log\n", 100) + "the last line\n"
+	limit := 400
+
+	var saw int
+	got, err := call(t, ctx, harness.Cap(tailer(log, 0, &saw), limit), `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saw != limit {
+		t.Errorf("the tool saw limit %d, want %d", saw, limit)
+	}
+	if len(got) > limit || strings.Contains(got, "left out here") || !strings.HasSuffix(got, "the last line\n") {
+		t.Errorf("the tool's own cut was not sent as it made it (%d bytes): %q", len(got), got)
+	}
+	m := keptID.FindStringSubmatch(got)
+	if m == nil {
+		t.Fatalf("no kept id in %q", got)
+	}
+	whole, err := call(t, ctx, harness.ReadOutput(), `{"ref":"`+m[1]+`","limit":2000}`)
+	if err != nil || !strings.Contains(whole, "the last line") || !strings.Contains(whole, "[lines 1-101 of 101]") {
+		t.Errorf("read_output of the tool's kept whole: %v %q", err, whole)
+	}
+
+	got, _ = call(t, ctx, harness.Cap(tailer(log, 50, nil), limit), `{}`)
+	if !strings.Contains(got, "left out here") {
+		t.Errorf("a result over the limit was not cut by the harness: %q", got)
+	}
+
+	saw = -1
+	if got, _ := call(t, ctx, tailer(log, 0, &saw), `{}`); got != log || saw != 0 {
+		t.Errorf("with no Cap the tool saw limit %d and returned %d bytes", saw, len(got))
+	}
+}
+
+// Keep says where the whole is, or that it is not kept.
+func TestKeep(t *testing.T) {
+	if got := harness.Keep(context.Background(), "x"); !strings.Contains(got, "not kept (this harness keeps no outputs)") {
+		t.Errorf("no store: %q", got)
+	}
+	ctx := agenttool.ContextWithOutputs(context.Background(), &store{fail: errors.New("disk full")})
+	if got := harness.Keep(ctx, "x"); !strings.Contains(got, "not kept (disk full)") {
+		t.Errorf("failing store: %q", got)
+	}
+	if got := harness.Cut(ctx, "short", 0); got != "short" {
+		t.Errorf("Cut with no limit: %q", got)
+	}
+}
+
 // The harness package keeps the contract's boundary: openresponses and
 // the standard library only, besides agenttool.
 func TestHarnessImportBoundary(t *testing.T) {

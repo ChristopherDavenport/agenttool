@@ -40,3 +40,48 @@ func OutputsFrom(ctx context.Context) (Outputs, bool) {
 	o, ok := ctx.Value(outputsKey{}).(Outputs)
 	return o, ok && o != nil
 }
+
+// outputLimit is the limit [ContextWithOutputLimit] puts on a context,
+// bound to the call it is for.
+type outputLimit struct {
+	callID string
+	limit  int
+}
+
+type outputLimitKey struct{}
+
+// ContextWithOutputLimit returns ctx carrying limit as the most bytes of
+// the result of the call with id callID that the harness sends the
+// model. A harness that cuts results (harness.Cap does) puts it on the
+// context before it runs the tool, so a tool that can fit its own
+// result better than a generic cut, keeping the tail of a log, whole
+// matches of a search, or a hint to read on from an offset, finds its
+// budget with [OutputLimit] and fits it. A limit of zero or less
+// removes any limit already on the context.
+func ContextWithOutputLimit(ctx context.Context, callID string, limit int) context.Context {
+	if limit <= 0 {
+		return context.WithValue(ctx, outputLimitKey{}, outputLimit{})
+	}
+	return context.WithValue(ctx, outputLimitKey{}, outputLimit{callID: callID, limit: limit})
+}
+
+// OutputLimit returns the most bytes of its result the harness sends
+// the model for the call running on ctx, and false when the harness
+// sets none. A result that fits is sent whole; one over it the harness
+// still cuts. A tool that fits its own result and wants the whole
+// readable keeps it in the [Outputs] on the context.
+//
+// The limit is bound to its call: under a call attached to ctx with
+// another id ([WithCall]), such as a tool a sub-agent runs inside this
+// call, OutputLimit reports none, since that result is not the one the
+// limit is for.
+func OutputLimit(ctx context.Context) (int, bool) {
+	l, ok := ctx.Value(outputLimitKey{}).(outputLimit)
+	if !ok || l.limit <= 0 {
+		return 0, false
+	}
+	if c, ok := CallFrom(ctx); ok && c.ID != l.callID {
+		return 0, false
+	}
+	return l.limit, true
+}

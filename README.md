@@ -216,6 +216,30 @@ ctx = agenttool.ContextWithOutputs(ctx, store) // the harness's own store
 tools := agenttool.Set{harness.Cap(bash, 30_000), harness.ReadOutput()}
 ```
 
+The limit is the harness's; how a result is fitted to it can be the
+tool's. `Cap` puts the limit on the call's context, so a tool that
+knows a better cut than first and last halves finds it with
+`agenttool.OutputLimit` and fits its own result: a log keeps its last
+lines, a search its first whole matches, a file reader says which
+offset to read on from instead of keeping a file it can read again.
+`harness.Keep` keeps the whole and returns the note that names it, so
+the model reads one wording whoever made the cut, and `harness.Cut` is
+the default cut for the one part of a result that runs long. A result
+that fits is sent as the tool made it; one still over the limit is cut
+by `Cap` all the same.
+
+```go
+func(ctx context.Context, in Args) (string, error) {
+	out := run(in)
+	limit, ok := agenttool.OutputLimit(ctx)
+	if !ok || len(out) <= limit {
+		return out, nil
+	}
+	note := "[earlier lines left out; " + harness.Keep(ctx, out) + "]\n"
+	return note + lastLines(out, limit-len(note)), nil
+}
+```
+
 ## Interrupting a call, closing a tool
 
 A tool that owns a process, a container or a persistent shell has two
