@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `Background`, the record of work a tool call started that goes
+  on after the call returns (a process left running, a sub-agent run in
+  the background), under `BackgroundNS`. A tool writes a started record
+  while its call runs (`BackgroundStart`) and an ended one when the work
+  ends by any path, a quiet one included (`BackgroundEnd`), both through
+  `WriteRecord`, so the recorder files them beside the call and a
+  client can show the call as running until the work has ended.
+
 ## v0.0.33 - 2026-12-06
 
 - Added: `Outputs`, a harness's store of tool outputs it kept whole,
