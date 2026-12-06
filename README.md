@@ -193,6 +193,53 @@ answers by rule names one of the last two, and an answer that names
 nobody is the user's. The name crosses MCP in the elicitation result's
 `_meta`, so a server's tool knows a rule's yes from a person's.
 
+## The harness's own tools
+
+A workspace tool is built with what it acts on: a directory, a
+container, a service. A harness tool acts on the agent's own machinery
+and finds it on its context instead, as a tool finds the `Elicitor`, so
+it runs under any harness that offers the capability. Package
+`harness` holds the ones built on the contract alone.
+
+The first is the store of kept outputs, `Outputs`, which a harness
+puts on the call's context with `ContextWithOutputs`. What a tool
+returns stays in every later request, so the harness decides how much
+of it the model is sent: `harness.Cap(t, limit)` cuts each result over
+`limit` bytes to its first and last halves, keeps the whole in the
+store, and says between the halves which id it is kept under.
+`harness.ReadOutput()` is the `read_output` tool that reads it back,
+by lines or by the lines matching a pattern, and only what that store
+kept.
+
+```go
+ctx = agenttool.ContextWithOutputs(ctx, store) // the harness's own store
+tools := agenttool.Set{harness.Cap(bash, 30_000), harness.ReadOutput()}
+```
+
+The limit is the harness's; how a result is fitted to it can be the
+tool's. `Cap` puts the limit on the call's context, so a tool that
+knows a better cut than first and last halves finds it with
+`agenttool.OutputLimit` and fits its own result: a log keeps its last
+lines, a search its first whole matches, a file reader says which
+offset to read on from instead of keeping a file it can read again.
+`harness.Keep` keeps the whole and returns the note that names it, so
+the model reads one wording whoever made the cut, and `harness.Cut` is
+the default cut for the one part of a result that runs long. A result
+that fits is sent as the tool made it; one still over the limit is cut
+by `Cap` all the same.
+
+```go
+func(ctx context.Context, in Args) (string, error) {
+	out := run(in)
+	limit, ok := agenttool.OutputLimit(ctx)
+	if !ok || len(out) <= limit {
+		return out, nil
+	}
+	note := "[earlier lines left out; " + harness.Keep(ctx, out) + "]\n"
+	return note + lastLines(out, limit-len(note)), nil
+}
+```
+
 ## Interrupting a call, closing a tool
 
 A tool that owns a process, a container or a persistent shell has two

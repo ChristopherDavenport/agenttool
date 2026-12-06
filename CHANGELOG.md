@@ -5,6 +5,25 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `Outputs`, a harness's store of tool outputs it kept whole,
+  which a tool finds on its context (`ContextWithOutputs`,
+  `OutputsFrom`) as it finds the `Elicitor`. Package `harness` holds the
+  tools and wrappers built on the harness's own capabilities:
+  `harness.Cap` cuts a tool's results over a limit to their first and
+  last halves and keeps the whole, naming the id it is kept under, and
+  `harness.ReadOutput` is the `read_output` tool that reads a kept
+  output back by lines or by pattern. Both moved here from dax, so any
+  harness can offer them; the cut note no longer says "with the
+  session".
+- Added: a tool can fit its own result to the harness's limit.
+  `harness.Cap` puts the limit on the call's context
+  (`ContextWithOutputLimit`), bound to that call, and a tool reads it
+  with `OutputLimit`; a result that fits is sent as the tool made it.
+  `harness.Keep` keeps the whole and returns the note naming it, and
+  `harness.Cut` is `Cap`'s own cut, for a tool to apply to one part.
+
 ## v0.0.32 - 2026-12-05
 
 - Dependencies: every module requires openresponses v0.0.22, up from
