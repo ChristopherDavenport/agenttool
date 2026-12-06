@@ -216,6 +216,7 @@ func toolProperties(t *testing.T) map[string][]string {
 		"Tool":       "the tool itself",
 		"Recordable": "a property of a Details value",
 		"Schemer":    "a property of an argument type",
+		"Outputs":    "a capability of the harness, found on the context",
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

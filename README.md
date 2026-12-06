@@ -193,6 +193,29 @@ answers by rule names one of the last two, and an answer that names
 nobody is the user's. The name crosses MCP in the elicitation result's
 `_meta`, so a server's tool knows a rule's yes from a person's.
 
+## The harness's own tools
+
+A workspace tool is built with what it acts on: a directory, a
+container, a service. A harness tool acts on the agent's own machinery
+and finds it on its context instead, as a tool finds the `Elicitor`, so
+it runs under any harness that offers the capability. Package
+`harness` holds the ones built on the contract alone.
+
+The first is the store of kept outputs, `Outputs`, which a harness
+puts on the call's context with `ContextWithOutputs`. What a tool
+returns stays in every later request, so the harness decides how much
+of it the model is sent: `harness.Cap(t, limit)` cuts each result over
+`limit` bytes to its first and last halves, keeps the whole in the
+store, and says between the halves which id it is kept under.
+`harness.ReadOutput()` is the `read_output` tool that reads it back,
+by lines or by the lines matching a pattern, and only what that store
+kept.
+
+```go
+ctx = agenttool.ContextWithOutputs(ctx, store) // the harness's own store
+tools := agenttool.Set{harness.Cap(bash, 30_000), harness.ReadOutput()}
+```
+
 ## Interrupting a call, closing a tool
 
 A tool that owns a process, a container or a persistent shell has two
