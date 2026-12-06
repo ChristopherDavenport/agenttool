@@ -9,7 +9,7 @@ go 1.25.0
 // it dropped, the way a consumer does.
 require (
 	github.com/ChristopherDavenport/agenttool v0.0.33
-	github.com/ChristopherDavenport/openresponses v0.0.22
+	github.com/ChristopherDavenport/openresponses v0.0.23
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/oauth2 v0.35.0
