@@ -1,7 +1,7 @@
 package agenttool
 
 // Tasks: a call that answers "started" and finishes later. This is the
-// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.4;
+// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.5;
 // every name in it may change before the RFC leaves draft.
 
 import (

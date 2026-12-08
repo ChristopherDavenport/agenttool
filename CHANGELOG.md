@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Added (draft, RFC 0002 draft 0.4): tasks, a call whose work goes on
+- Added (draft, RFC 0002 draft 0.5): tasks, a call whose work goes on
   after it returns. `Task` is the handle a harness waits on, reads,
   cancels and answers; a tool hands one back in `Result.Task` through
   `RunAsTask` or `RunAsTaskFunc`, only when the harness put a `Tasks` on

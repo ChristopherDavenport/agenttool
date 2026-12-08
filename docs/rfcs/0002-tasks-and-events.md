@@ -1,13 +1,14 @@
 # RFC 0002: Tasks and Events
 
-Status: draft 0.4
+Status: draft 0.5
 Author: Christopher Davenport
 Discussion: the pull request that adds this file. It extends RFC 0001,
 the tool contract; the Go module at the root is the reference binding.
 Draft 0.2 folds in the answers of a study that built on draft 0.1
 (agentstudies `round12/tasks-events`); draft 0.3, what came of building
 new tools on 0.2 through dax; draft 0.4, a review of the text and
-porting dax's background sub-agents. See [Changes since 0.3](#changes-since-03).
+porting dax's background sub-agents; draft 0.5, the first runs of a dax
+built on 0.4 against a real model. See [Changes since 0.4](#changes-since-04).
 
 ## Summary
 
@@ -209,9 +210,18 @@ its owner failed.
 A terminal status never changes. Cancel is cooperative: the task may
 still complete or fail if the work ended first.
 
-**Why it was cancelled.** A cancelled task's message says who ended it:
-the model, the user, or the session closing. A harness cancels with a
-reason on the context (`ContextWithCancelReason`); an owner that keeps
+**Why it was cancelled.** A cancelled task's message says who ended it.
+A harness cancels with a reason on the context (`ContextWithCancelReason`),
+one of these, which readers match on:
+
+| Reason | Who |
+| --- | --- |
+| `by the model` | the model, through the harness's cancel tool |
+| `by the user` | a person, through a front |
+| `aborted` | the user's abort of the run that started it ([The harness's part](#the-harnesss-part), step 5) |
+| `session closed` | the harness closing the session |
+
+An owner that keeps
 it puts it in the message and in the ended record's reason
 (`cancelled: session closed`), so a reader of the record tells a close
 from a cancel, and a resumed session does not mistake work the user
@@ -340,6 +350,32 @@ context (RFC 0001, Questions).
 A question asked under a task names the call that started it, as any
 question names its call, so a front can say which background work asks.
 
+### What the model is told
+
+A model that does not know its work goes on will poll for it, start it
+twice, or say it is done when it is not. The first runs of a harness
+built on this RFC saw a model wait out of caution and a result lost to
+a model that believed it. So:
+
+- The harness SHOULD make sure the immediate result of every task names
+  the task's id and says that its result will arrive by itself, so the
+  model need not poll. A producer may say so itself; where it does not,
+  an MCP server's text for one ("slow_compute is under way"), the
+  harness adds it. It is the harness's to say, since only the harness
+  knows how its late results arrive, and it MUST NOT say it where it is
+  not true ([step 7](#the-harnesss-part)).
+- The harness SHOULD tell the model, at the start of each run, what is
+  still in motion.
+- The descriptions of the harness's task tools SHOULD say that a task's
+  result arrives without them, and that they are for looking early,
+  waiting when the next step needs the end, and stopping. A harness
+  SHOULD NOT offer a producer's own verbs for the same (an `output` or
+  `wait` of one tool) beside them: a model given both takes the one it
+  knows.
+
+The wording is the harness's, and SHOULD be tuned against how models
+behave with it.
+
 ### The harness's part
 
 When a call returns a result with a task, the harness:
@@ -358,16 +394,25 @@ When a call returns a result with a task, the harness:
    its output, one set of tools for every producer, cancelling with the
    reason that the model asked;
 5. on an abort of the run by the user, SHOULD cancel the tasks that run
-   started, with the reason that it was aborted: a person who stops the
-   run means what it set going too. It delivers their ends to the next
-   run, and starts none for them, which would undo the abort. A harness
-   MAY keep them running instead where the user asked for that, and
-   then says so;
+   started, with the reason `aborted`: a person who stops the run means
+   what it set going too. It delivers their ends to the next run, and
+   starts none for them, which would undo the abort. A harness MAY keep
+   them running instead where the user asked for that, and then says so.
+   An abort is the user's: a call to abort the run, or the context the
+   run was started under cancelled while the run is still going. That
+   context cancelled after the run ended, a host tearing down, is not an
+   abort, and the tasks end with the close's reason instead;
 6. on closing, MUST cancel the tasks it owns, which end with its
    process, with the reason that the session closed, and deliver no late
    result for them, since no run will take it; it leaves the rest
    running, with their started records open, for a resumed session to
-   find.
+   find;
+7. when the harness's life is one run, a one-shot prompt that exits when
+   its run ends, SHOULD keep the session open while the tasks that run
+   started are in motion, up to its own time limit, and let each late
+   result continue the run, before it closes. Closing as soon as the
+   run ends cancels them and drops their results, and a model told that
+   its result will arrive by itself, and that ends its turn, loses it.
 
 ### Replay and resume
 
@@ -529,7 +574,9 @@ For each producer, the harness:
    the watch resumes from the last cursor taken;
 5. SHOULD hold an event whose cause is a call the agent made while it
    handled an event of the same producer, and deliver it only with a run
-   something else starts. That stops a loop, where handling an event
+   something else starts. A call is made while handling an event when
+   it is made in the run that took the event, from the turn that took
+   it until that run ends. That stops a loop, where handling an event
    causes the same event (a formatter run on a file change changes the
    file). The guard is only as good as the trace: an event whose cause
    is unknown is not held, which is why producers behind the harness's
@@ -549,9 +596,9 @@ each a breach of this.
 
 **Trust.** A late result carries what the work produced: text a program
 printed, a page a sub-agent read. A harness MUST frame it as data, as it
-frames an event's payload, and label it with the trust the call's output
-would have had (RFC 0001, flow), and never with less than the immediate
-result's. A late result is not more trusted for arriving later.
+frames an event's payload, and MUST label it untrusted, with every
+label the call's output would have carried besides (RFC 0001, flow). A
+late result is never more trusted for arriving later.
 
 **Timing.**
 
@@ -572,6 +619,12 @@ consented to it:
   call the user, or a policy rule of the user's, allowed. A watch the
   user let run ("tell me each time a review comment lands") is consent
   to be told.
+
+An approval is the user's when a person gave it or a rule of the
+user's own allowed the call. A permission mode that allows every call
+unasked is the user's choice, but not an approval of the call; whether
+it is consent is open. Consent is the call's, kept with it: on a
+resumed session it holds as recorded, and is not asked again.
 
 No producer can grant itself the right: not a tool for its inbox, not a
 project's MCP server for its events, and not a call the harness ran
@@ -594,7 +647,10 @@ How a session format encodes these is the format's. In agentsession's
 `callee`, ref the call's id, the task's id beside it; a remote task's
 call also has a `peer` link naming the owner and the task, which the
 input names with `from_link` (format 0.14); a local task has none, and
-the trigger alone ties the input to its call.
+the trigger alone ties the input to its call. An event's input has the
+trigger of its producer: for an emitting call, the tool as source, the
+call as ref, and the task and the cause beside it; for a watched
+source, the source, its event's id as ref, and its type.
 
 ## Part IV: Bindings
 
@@ -784,6 +840,8 @@ speaks.
   when the handle comes back; a crash between the server creating it and
   the client recording it leaves a call with no output and no record,
   ambiguous under RFC 0001, while the server's task runs on.
+- **A permission mode as consent.** Whether a mode that allows every call
+  unasked (bypass) lets an approved call's events start runs.
 - **Which to drop.** A full inbox drops the oldest; a source whose
   latest state is what matters (a CI status) would drop the newest but
   one. Whether a source can say so is open.
@@ -792,6 +850,30 @@ speaks.
   MCP's emit buffer also bounds by age.
 - **The client scenarios.** The client half has not been run against
   the conformance suite's client scenarios.
+
+## Changes since 0.4
+
+From the first runs of a dax built on 0.4 against a real model
+(agentstudies `round12/tasks-events/field-notes.md`, 2026-12-07):
+
+- New, "What the model is told": the harness makes sure every task's
+  immediate result names the task and says its result arrives by
+  itself, an MCP server's included, which said neither; and offers no
+  producer's own verbs beside its task tools, which the model chose
+  over them.
+- The harness's part, step 7, new: a one-shot harness keeps the session
+  open for the tasks its run started. A run lost a result to a prompt
+  that exited when its run ended.
+- An abort is defined: the user's, during the run; a host cancelling the
+  context after the run ended is a close. The runs recorded such a close
+  as an abort.
+- The cancel reasons are named.
+- Trust: a late result is untrusted, with every label its call's output
+  would have carried besides.
+- Consent: what an approval is, that consent holds across a resume, and
+  the open question of a permission mode.
+- The loop guard's "while handling" is the run that took the event.
+- An event's record is described (informative).
 
 ## Changes since 0.3
 
