@@ -1,0 +1,314 @@
+package mcpclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/agenttool"
+)
+
+// The server is the PoC's (tasks_poc_test.go), with an immediate
+// response added to each CreateTaskResult.
+
+type tasksFixture struct {
+	srv     *sdk.Server
+	store   *pocStore
+	release chan struct{}
+	sawCaps chan bool
+}
+
+func newTasksFixture(t *testing.T) *tasksFixture {
+	t.Helper()
+	release := make(chan struct{})
+	sawCaps := make(chan bool, 16)
+	srv, store := pocServer(t, release, sawCaps)
+	// Added last, so outermost: it sees the CreateTaskResult.
+	srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			if tr, ok := res.(*pocTaskResult); ok && tr != nil && tr.ResultType == pocResultTask {
+				tr.Meta = sdk.Meta{ImmediateResponseMetaKey: "slow is under way"}
+			}
+			return res, err
+		}
+	})
+	return &tasksFixture{srv: srv, store: store, release: release, sawCaps: sawCaps}
+}
+
+func (f *tasksFixture) connect(t *testing.T, opts ...Option) *Remote {
+	t.Helper()
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := f.srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	r, err := Connect(ctx, ct, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+func slowTool(t *testing.T, r *Remote) agenttool.Tool {
+	t.Helper()
+	for _, tl := range r.Tools() {
+		if tl.Name() == "slow" {
+			return tl
+		}
+	}
+	t.Fatal("no slow tool")
+	return nil
+}
+
+func withTasks(ctx context.Context) context.Context {
+	return agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
+}
+
+func waitDone(t *testing.T, task agenttool.Task) agenttool.TaskState {
+	t.Helper()
+	select {
+	case <-task.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done not closed")
+	}
+	st, err := task.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestTasksCallReturnsATask(t *testing.T) {
+	f := newTasksFixture(t)
+	r := f.connect(t, WithTasks())
+	start := time.Now()
+	res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{Args: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !<-f.sawCaps {
+		t.Fatal("the server did not see the extension on the call")
+	}
+	if res.Task == nil {
+		t.Fatalf("no task: %+v", res)
+	}
+	if res.Output.Text != "slow is under way" {
+		t.Fatalf("immediate output %q", res.Output.Text)
+	}
+	t.Logf("returned in %v with task %s", time.Since(start), res.Task.ID())
+	st, err := res.Task.State(context.Background())
+	if err != nil || st.Status != agenttool.TaskWorking {
+		t.Fatalf("state %+v %v", st, err)
+	}
+	select {
+	case <-res.Task.Done():
+		t.Fatal("done before the work was")
+	default:
+	}
+	close(f.release)
+	st = waitDone(t, res.Task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil || st.Result.Output.Text != "slow is done" {
+		t.Fatalf("final %+v", st)
+	}
+	if _, ok := st.Result.Details.(*sdk.CallToolResult); !ok {
+		t.Fatalf("final details %T", st.Result.Details)
+	}
+}
+
+func TestTasksCancel(t *testing.T) {
+	f := newTasksFixture(t)
+	r := f.connect(t, WithTasks())
+	res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{})
+	if err != nil || res.Task == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if err := res.Task.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitDone(t, res.Task); st.Status != agenttool.TaskCancelled {
+		t.Fatalf("final %+v", st)
+	}
+}
+
+func TestTasksResumeFromASecondConnection(t *testing.T) {
+	f := newTasksFixture(t)
+	first := f.connect(t, WithTasks())
+	res, err := slowTool(t, first).Execute(withTasks(context.Background()), agenttool.Call{})
+	if err != nil || res.Task == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	id := res.Task.ID()
+	_ = first.Close()
+	// The first remote's handle ends, not as the task's end: it is no
+	// longer watched.
+	if st := waitDone(t, res.Task); st.Status != agenttool.TaskFailed || !errors.Is(st.Err, ErrClosed) {
+		t.Fatalf("closed remote's handle %+v", st)
+	}
+
+	second := f.connect(t, WithTasks())
+	task, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, second), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.ID() != id {
+		t.Fatalf("id %q", task.ID())
+	}
+	close(f.release)
+	if st := waitDone(t, task); st.Status != agenttool.TaskCompleted || st.Result.Output.Text != "slow is done" {
+		t.Fatalf("resumed %+v", st)
+	}
+	if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, second), "nope"); !errors.Is(err, agenttool.ErrTaskLost) {
+		t.Fatalf("unknown id: %v", err)
+	}
+	plain := f.connect(t)
+	if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, plain), id); !errors.Is(err, agenttool.ErrTaskLost) {
+		t.Fatalf("without WithTasks: %v", err)
+	}
+}
+
+func TestTasksWithoutWithTasksIsPlain(t *testing.T) {
+	f := newTasksFixture(t)
+	close(f.release)
+	r := f.connect(t)
+	res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if <-f.sawCaps {
+		t.Fatal("extension declared")
+	}
+	if res.Task != nil || res.Output.Text != "slow is done" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestTasksCallerWithoutTasksIsPlain(t *testing.T) {
+	f := newTasksFixture(t)
+	r := f.connect(t, WithTasks())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(f.release)
+	}()
+	res, err := slowTool(t, r).Execute(context.Background(), agenttool.Call{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := <-f.sawCaps
+	t.Logf("protocol %s; extension declared on the call: %v", r.Session().InitializeResult().ProtocolVersion, declared)
+	if declared {
+		t.Fatal("a call whose caller takes no tasks declared the extension")
+	}
+	if res.Task != nil || res.Output.Text != "slow is done" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestTasksCallerWithoutTasksOnAnOldProtocolWaits(t *testing.T) {
+	f := newTasksFixture(t)
+	r := f.connect(t, WithTasks(), func(o *options) { o.protocolVersion = "2025-11-25" })
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(f.release)
+	}()
+	res, err := slowTool(t, r).Execute(context.Background(), agenttool.Call{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := <-f.sawCaps
+	t.Logf("protocol %s; extension seen by the server: %v", r.Session().InitializeResult().ProtocolVersion, declared)
+	if res.Task != nil || res.Output.Text != "slow is done" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestTasksMcpNameOverStatelessHTTP(t *testing.T) {
+	f := newTasksFixture(t)
+	type post struct{ method, name string }
+	var mu sync.Mutex
+	var seen []post
+	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return f.srv }, &sdk.StreamableHTTPOptions{Stateless: true})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var m struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(body, &m)
+			mu.Lock()
+			seen = append(seen, post{m.Method, r.Header.Get("Mcp-Name")})
+			mu.Unlock()
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(hs.Close)
+	hc := &http.Client{Transport: TaskHeaders(nil)}
+	r, err := Connect(context.Background(), &sdk.StreamableClientTransport{Endpoint: hs.URL, HTTPClient: hc}, WithTasks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{})
+	if err != nil || res.Task == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	id := res.Task.ID()
+	time.Sleep(150 * time.Millisecond) // at least one poll while working
+	close(f.release)
+	if st := waitDone(t, res.Task); st.Status != agenttool.TaskCompleted {
+		t.Fatalf("final %+v", st)
+	}
+	if err := res.Task.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	got := map[string]int{}
+	for _, p := range seen {
+		switch p.method {
+		case TasksGetMethod, TasksCancelMethod:
+			if p.name != id {
+				t.Errorf("%s Mcp-Name %q, want %q", p.method, p.name, id)
+			}
+			got[p.method]++
+		case "tools/call":
+			t.Logf("tools/call Mcp-Name %q", p.name)
+		}
+	}
+	t.Logf("tasks requests with Mcp-Name: %v", got)
+	if got[TasksGetMethod] == 0 || got[TasksCancelMethod] == 0 {
+		t.Fatalf("seen %v", seen)
+	}
+}
+
+func TestTasksStateOf(t *testing.T) {
+	failed := stateOf(wireTask{TaskID: "a", Status: "failed", StatusMessage: "boom", Error: json.RawMessage(`{"code":-32603,"message":"internal"}`)})
+	var te *TaskError
+	if failed.Status != agenttool.TaskFailed || !errors.As(failed.Err, &te) || te.Code != -32603 {
+		t.Fatalf("failed %+v", failed)
+	}
+	asked := stateOf(wireTask{TaskID: "b", Status: "input_required", InputRequests: map[string]json.RawMessage{
+		"k1": json.RawMessage(`{"method":"elicitation/create","params":{"mode":"form","message":"name?","requestedSchema":{"type":"object","properties":{"n":{"type":"string"}}}}}`),
+		"k2": json.RawMessage(`{"method":"sampling/createMessage","params":{}}`),
+	}})
+	if asked.Status != agenttool.TaskInputRequired || len(asked.Questions) != 1 || asked.Questions["k1"].Message != "name?" || len(asked.Questions["k1"].Schema) == 0 {
+		t.Fatalf("input required %+v", asked)
+	}
+	errRes := stateOf(wireTask{TaskID: "c", Status: "completed", Result: json.RawMessage(`{"content":[{"type":"text","text":"no"}],"isError":true}`)})
+	if errRes.Status != agenttool.TaskCompleted || errRes.Result == nil || errRes.Result.Output.Text != "Error: no" {
+		t.Fatalf("tool error %+v", errRes)
+	}
+}
