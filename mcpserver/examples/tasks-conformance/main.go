@@ -2,7 +2,6 @@
 // io.modelcontextprotocol/tasks) over stateless Streamable HTTP with
 // [mcpserver.AddTasks], for the tasks-* server scenarios of the
 // conformance suite (modelcontextprotocol/conformance) to run against.
-// A DRAFT, beside RFC 0002 of agenttool.
 //
 // It serves the fixtures the scenarios name, each an agenttool tool that
 // decides to be a task with [agenttool.RunAsTask]:

@@ -1,9 +1,9 @@
 package mcpclient
 
-// The client half of MCP Tasks (io.modelcontextprotocol/tasks, the
-// ext-tasks draft): a tools/call the server answers with resultType
-// "task" becomes an [agenttool.Result] whose Task is a handle on the
-// server's task. A DRAFT, beside RFC 0002 of agenttool.
+// The client half of MCP Tasks (io.modelcontextprotocol/tasks,
+// SEP-2663): a tools/call the server answers with resultType "task"
+// becomes an [agenttool.Result] whose Task is a handle on the server's
+// task, as agenttool's RFC 0002 defines it.
 
 import (
 	"context"
@@ -21,6 +21,10 @@ import (
 )
 
 // TasksExtension is the extension id of MCP Tasks.
+//
+// Tasks are experimental: the extension is defined for protocol
+// revision 2026-07-28 and later, and agenttool's RFC 0002 is a draft;
+// the API may change in a minor version.
 const TasksExtension = "io.modelcontextprotocol/tasks"
 
 // The methods of the extension this package sends.
@@ -68,6 +72,9 @@ const (
 // Over Streamable HTTP the extension asks for an Mcp-Name header naming
 // the task on tasks/get, tasks/update and tasks/cancel; give the HTTP
 // client [TaskHeaders] (the same round tripper as [EventHeaders]).
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
 func WithTasks() Option {
 	return func(o *options) {
 		o.tasks = true
@@ -107,7 +114,7 @@ func withTaskName(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, eventHeadersKey{}, h)
 }
 
-// ---- wire ----
+// The extension's wire types.
 
 type wireTask struct {
 	TaskID         string                     `json:"taskId"`
@@ -155,7 +162,7 @@ func (e *TaskError) Error() string {
 	return fmt.Sprintf("mcp: task failed: %s (%d)", e.Message, e.Code)
 }
 
-// ---- transport ----
+// The transport that lets the SDK carry a task reply.
 
 // tasksTransport wraps a transport so a tools/call reply with
 // resultType "task" reaches the SDK as a complete, empty CallToolResult
@@ -288,7 +295,7 @@ func callTaskOf(res *sdk.CallToolResult) (wireTask, string, bool) {
 	return t, imm, true
 }
 
-// ---- the call ----
+// A call answered with a task.
 
 // markNoTasks marks params of a call whose caller takes no tasks.
 func (s *Remote) markNoTasks(ctx context.Context, params *sdk.CallToolParams) {
@@ -368,7 +375,7 @@ func (s *Remote) getTask(ctx context.Context, id string) (wireTask, error) {
 	return res.wireTask, nil
 }
 
-// ---- the handle ----
+// The handle on a server's task.
 
 // remoteTask is a task a server owns, watched by polling tasks/get at
 // the interval the server asks, never under [minTaskPoll], until it

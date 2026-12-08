@@ -1,11 +1,11 @@
 package mcpserver
 
-// The server half of MCP Tasks (io.modelcontextprotocol/tasks, the
-// ext-tasks draft, SEP-2663): a tool that hands back an
-// [agenttool.Result.Task] to a client that declared the extension is
-// answered with a CreateTaskResult, and the task is served by tasks/get,
-// tasks/update and tasks/cancel from an [agenttool.LocalTasks]. A DRAFT,
-// beside RFC 0002 of agenttool.
+// The server half of MCP Tasks (io.modelcontextprotocol/tasks,
+// SEP-2663): a tool that hands back an [agenttool.Result.Task] to a
+// client that declared the extension is answered with a
+// CreateTaskResult, and the task is served by tasks/get, tasks/update
+// and tasks/cancel from an [agenttool.LocalTasks], as agenttool's RFC
+// 0002 defines it.
 
 import (
 	"context"
@@ -24,6 +24,10 @@ import (
 
 // TasksExtension is the extension id of MCP Tasks; mcpclient's byte for
 // byte.
+//
+// Tasks are experimental: the extension is defined for protocol
+// revision 2026-07-28 and later, and agenttool's RFC 0002 is a draft;
+// the API may change in a minor version.
 const TasksExtension = "io.modelcontextprotocol/tasks"
 
 // The methods of the extension this package serves.
@@ -92,7 +96,8 @@ type taskOutcome struct{ err error }
 // Tasks live in this process; any client that knows a task's id may
 // read, answer and cancel it, so ids are 128 random bits.
 //
-// This is experimental: the SEP's wire may change under it.
+// Experimental: the SEP's wire may change under it, and RFC 0002 is a
+// draft; the API may change in a minor version.
 func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 	if o.TTL <= 0 {
 		o.TTL = DefaultTaskTTL
@@ -122,7 +127,7 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 // Tasks returns the store the server's tasks live in.
 func (ts *TaskServer) Tasks() *agenttool.LocalTasks { return ts.local }
 
-// ---- wire ----
+// The extension's wire types.
 
 type wireTask struct {
 	TaskID         string                     `json:"taskId"`
@@ -159,7 +164,7 @@ type emptyTaskResult struct {
 	ResultType string `json:"resultType"`
 }
 
-// ---- tools/call ----
+// A tools/call that takes tasks.
 
 // taskSlotKey carries, on the context of a tools/call from a client that
 // takes tasks, where the handler leaves a task the tool handed back.
@@ -335,7 +340,7 @@ func advertiseTasks(caps *sdk.ServerCapabilities) {
 	caps.Extensions[TasksExtension] = map[string]any{}
 }
 
-// ---- the task as MCP carries it ----
+// A task as MCP carries it.
 
 func msPtr(d time.Duration) *int64 {
 	if d <= 0 {
@@ -426,7 +431,7 @@ func (ts *TaskServer) question(id, key string, q agenttool.Elicitation) (questio
 	return mq, nil
 }
 
-// ---- the methods ----
+// The tasks methods.
 
 func missingTasksCapability(method string) error {
 	return MissingTasksCapability(fmt.Sprintf("%s: the client did not declare %s", method, TasksExtension))

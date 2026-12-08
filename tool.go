@@ -20,6 +20,12 @@
 //
 // Errors returned from Execute become error outputs the model sees; a
 // tool never encodes an error as normal content.
+//
+// Tasks, a call whose work goes on after it returns ([Task], [Tasks],
+// [RunAsTask]), and events, things that happen with no call waiting
+// ([EventOccurrence], [EventSource], [EventSink]), are experimental:
+// they follow RFC 0002 (docs/rfcs/0002-tasks-and-events.md), which is a
+// draft, and the API may change in a minor version.
 package agenttool
 
 import (

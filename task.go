@@ -1,8 +1,7 @@
 package agenttool
 
-// Tasks: a call that answers "started" and finishes later. This is the
-// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.5;
-// every name in it may change before the RFC leaves draft.
+// Tasks: a call that answers "started" and finishes later, as RFC 0002
+// (docs/rfcs/0002-tasks-and-events.md) defines them.
 
 import (
 	"context"
@@ -79,6 +78,9 @@ type TaskState struct {
 // whose owner is remote closes Done from whatever its binding offers,
 // a push or polling, so how the end is learned is the binding's and not
 // the harness's.
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
 type Task interface {
 	// ID is the task's handle, stable for its life. A remote task's ID
 	// is its owner's, which is how a resumed session asks for it again
@@ -160,6 +162,9 @@ type TaskFunc func(ctx context.Context) (Result, error)
 // is what MCP's per-request extension capability says: a tool MUST NOT
 // hand back a task to a harness that did not put one there, since that
 // harness would show the immediate result as the call's whole answer.
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
 type Tasks interface {
 	// Start runs fn as a task and returns its handle at once. It MUST
 	// write the task's started [Background] record, beside the call on

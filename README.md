@@ -240,6 +240,31 @@ func(ctx context.Context, in Args) (string, error) {
 }
 ```
 
+## Tasks and events (experimental)
+
+A call whose work goes on after it returns is a task. A tool decides
+to be one with `RunAsTask`: under a harness that put a `Tasks` on the
+context, the work starts there and the call returns at once with the
+model's immediate answer and a `Task` handle in `Result.Task`, which the
+harness waits on, reads, cancels and answers; under one that did not,
+the work runs in the call. `LocalTasks` is the in-process owner, and
+writes the call's `Background` records as the task starts and ends.
+
+```go
+return agenttool.RunAsTask(ctx, agenttool.Text("the build is under way"),
+	func(ctx context.Context) (agenttool.Result, error) { return build(ctx) })
+```
+
+Events are what happens with no call waiting: an `EventOccurrence`
+that an `EventSource` delivers to an `EventSink` in order from a
+cursor. A tool emits through the harness's inbox on its context
+(`EventsFrom`), and `LocalEvents` is an in-process source and sink with
+replay. `mcpclient.WithTasks` and `mcpserver.AddTasks` carry tasks over
+MCP Tasks; `mcpclient` and `mcpserver` carry events over MCP Events.
+
+Both follow [RFC 0002](docs/rfcs/0002-tasks-and-events.md), a draft;
+their API may change in a minor version.
+
 ## Interrupting a call, closing a tool
 
 A tool that owns a process, a container or a persistent shell has two

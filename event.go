@@ -1,9 +1,7 @@
 package agenttool
 
-// Events: things that happen that no call is waiting for. This is the
-// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), beside
-// tasks; it is a sketch, and every name in it may change before the RFC
-// leaves draft.
+// Events: things that happen that no call is waiting for, as RFC 0002
+// (docs/rfcs/0002-tasks-and-events.md) defines them.
 
 import (
 	"context"
@@ -14,11 +12,15 @@ import (
 	"time"
 )
 
-// EventOccurrence is one thing that happened at a source: a CI run failed, a file
-// changed, the language server has new diagnostics, an email arrived. It
-// answers no call. The fields are MCP Events' occurrence (SEP-3415), so
-// the MCP binding copies them across. Data is the source's and is
-// untrusted: a harness frames it as data before a model reads it.
+// EventOccurrence is one thing that happened at a source: a CI run
+// failed, a file changed, the language server has new diagnostics, an
+// email arrived. It answers no call. The fields are MCP Events'
+// occurrence (SEP-3415), so the MCP binding copies them across. Data is
+// the source's and is untrusted: a harness frames it as data before a
+// model reads it.
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
 type EventOccurrence struct {
 	// ID is the event's stable id within its source, which a harness
 	// deduplicates on: the same event reached twice, by a replay or by
@@ -59,6 +61,9 @@ type EventSink interface {
 // server. Watch delivers the events after from ("" is from now) to sink
 // until ctx ends or the source does, and returns what ended it; a
 // harness that keeps the last Cursor it was given resumes there.
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
 type EventSource interface {
 	Watch(ctx context.Context, from string, sink EventSink) error
 }

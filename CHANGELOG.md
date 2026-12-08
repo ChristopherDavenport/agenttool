@@ -7,37 +7,47 @@ versions may break the API.
 
 ## Unreleased
 
-- Added (draft, RFC 0002 draft 0.5): tasks, a call whose work goes on
-  after it returns. `Task` is the handle a harness waits on, reads,
-  cancels and answers; a tool hands one back in `Result.Task` through
-  `RunAsTask` or `RunAsTaskFunc`, only when the harness put a `Tasks` on
-  its context, and otherwise runs its work in the call. `LocalTasks` is
-  the in-process owner: it writes the call's `Background` started record
-  before the work runs and the ended one when it ends, and keeps output
-  for `TaskOutput` under `KeepOutput`. Work says how it is going with
+- Added: tasks, a call whose work goes on after it returns, experimental
+  (RFC 0002, draft 0.5, in `docs/rfcs`). A tool decides to be a task
+  with `RunAsTask` or `RunAsTaskFunc`: under a harness that put a `Tasks`
+  on its context, the call returns at once with the model's immediate
+  answer and a `Task` in the new `Result.Task`, a handle the harness
+  waits on, reads, cancels and answers (`TaskAnswerer`); under one that
+  did not, the work runs in the call. `LocalTasks` is the in-process
+  owner: it writes the call's `Background` started record before the
+  work runs and the ended one when it ends, and keeps output for
+  `TaskOutput` under `KeepOutput`. Work says how it is going with
   `SetTaskMessage`, writes output to `TaskWriter`, and names what finds
-  it again with `SetTaskRef` (`Background.Ref`). `TaskResumer`, a tool
-  property declared with `WithTaskResumer` and read with
+  it again with `SetTaskRef`, which the new `Background.Ref` carries.
+  `TaskResumer`, declared with `WithTaskResumer` and read with
   `IsTaskResumer` and `ResumeTaskOf`, finds a task again from its
-  started record. `TaskIDFrom` names the task work runs under, and
-  `ContextWithCancelReason` says why a task was cancelled. The statuses and rules are MCP's Tasks extension
-  (2026-07-28).
-- Added (draft, RFC 0002): events, things that happen with no call
-  waiting. `EventOccurrence` is one; an `EventSource` delivers them in
-  order to an `EventSink` from a cursor, and says when it no longer
-  reaches back, or never issued the cursor (`Gap`). A tool emits through
-  the harness's inbox on its context (`ContextWithEvents`, `EventsFrom`).
-  `LocalEvents` is an in-process source and sink with replay. An event
-  may name the call that caused it (`EventOccurrence.Cause`). The fields
-  are MCP Events' (SEP-3415).
-- Added (draft): mcpclient `WithTasks`, the client half of MCP Tasks: a
-  task reply becomes a `Result` with a remote `Task`, `TaskHeaders` sets
-  `Mcp-Name`, and `Remote.ResumeTask` finds a task again. mcpserver
-  `AddTasks`, the server half: tools handing back tasks are served as
-  MCP tasks, with `tasks/get`, `tasks/update` and `tasks/cancel`;
-  `MissingTasksCapability` is the -32021 error. The server passes the MCP
-  conformance suite's tasks scenarios (`mcpserver/examples/tasks-conformance`).
-
+  started record after a restart; `ErrTaskLost` and `ErrTaskDetached`
+  say when it cannot. `TaskIDFrom` names the task work runs under, and
+  `ContextWithCancelReason` says why a task was cancelled. The statuses
+  and rules are those of MCP Tasks (SEP-2663, protocol 2026-07-28).
+- Added: events, things that happen with no call waiting, experimental
+  (RFC 0002, draft 0.5). `EventOccurrence` is one; an `EventSource`
+  delivers them in order to an `EventSink` from a cursor, and tells it
+  of a `Gap` when its record no longer reaches back to the cursor, or
+  never issued it. A tool emits through the harness's inbox on its
+  context (`ContextWithEvents`, `EventsFrom`). `LocalEvents` is an
+  in-process source and sink with replay. An event may name the call
+  that caused it (`EventOccurrence.Cause`). The fields are those of MCP
+  Events (SEP-3415).
+- Added: MCP Tasks in mcpclient and mcpserver, experimental.
+  `mcpclient.WithTasks` takes the extension: a tools/call answered with
+  a task becomes a `Result` whose `Task` follows the server's task by
+  `tasks/get`, `TaskHeaders` sets the `Mcp-Name` header over Streamable
+  HTTP, `Remote.ResumeTask` finds a task again by its id, and `Close`
+  stops following the remote's tasks. A call whose harness takes no
+  tasks is sent without the extension, and a task the server hands it
+  anyway is waited for inside the call. `mcpserver.AddTasks` serves the
+  tools that hand back tasks as MCP tasks, with `tasks/get`,
+  `tasks/update` and `tasks/cancel`; `MissingTasksCapability` is the
+  -32021 error for a client that did not declare the extension. A task
+  a served tool hands back under a call that takes none is waited for,
+  and its end is the call's result. The server passes the tasks scenarios of the MCP
+  conformance suite (`mcpserver/examples/tasks-conformance`).
 - Changed: mcpclient `EventLoop.OnGap` takes the cursor the loop
   resumes from, `func(ctx context.Context, cursor string)`: the events
   lost are those before it. A host that passes a gap on, such as to an
