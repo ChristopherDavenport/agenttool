@@ -38,6 +38,11 @@ versions may break the API.
   `MissingTasksCapability` is the -32021 error. The server passes the MCP
   conformance suite's tasks scenarios (`mcpserver/examples/tasks-conformance`).
 
+- Changed: mcpclient `EventLoop.OnGap` takes the cursor the loop
+  resumes from, `func(ctx context.Context, cursor string)`: the events
+  lost are those before it. A host that passes a gap on, such as to an
+  `EventSink`, had only the stale cursor before.
+
 ## v0.0.34 - 2026-12-06
 
 - Added: `Background`, the record of work a tool call started that goes
