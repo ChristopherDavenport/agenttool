@@ -456,10 +456,12 @@ type EventLoop struct {
 	MaxEvents int
 	// OnGap is called when a poll says it started later than the
 	// cursor, so events may have been lost, before the batch it came
-	// with is handled. A host that needs them re-reads the state
-	// through a tool. It is not called for a type that does not
-	// replay.
-	OnGap func(ctx context.Context)
+	// with is handled. cursor is the one that poll returned, which the
+	// loop resumes from: the events lost are those before it, as
+	// agenttool.EventSink's Gap is told. A host that needs them re-reads
+	// the state through a tool. It is not called for a type that does
+	// not replay.
+	OnGap func(ctx context.Context, cursor string)
 	// Seen bounds how many event ids are remembered for deduplication;
 	// the default is 4096.
 	Seen int
@@ -527,7 +529,7 @@ func (s *Remote) RunEvents(ctx context.Context, l EventLoop, handle func(context
 			return err
 		}
 		if res.Truncated && res.Cursor != nil && l.OnGap != nil {
-			l.OnGap(ctx)
+			l.OnGap(ctx, *res.Cursor)
 		}
 		for _, ev := range res.Events {
 			if !seen.add(ev.EventID) {

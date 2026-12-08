@@ -113,6 +113,13 @@ func (w *wrapped) Replay(ctx context.Context, args json.RawMessage) Replay {
 	return ReplayOf(ctx, w.Tool, args)
 }
 
+// ResumeTask forwards to the tool, which owns its tasks.
+func (w *wrapped) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return ResumeTaskOf(ctx, w.Tool, started)
+}
+
+func (w *wrapped) taskResumerDeclared() bool { return IsTaskResumer(w.Tool) }
+
 // Facts forwards the tool's claim, which is exec's to keep: a wrapper
 // whose exec runs something other than what the tool claims reports
 // that, and is built without Wrap: one that runs whichever tool is in
@@ -146,20 +153,21 @@ type wrappedCloser struct {
 func (w *wrappedCloser) Close() error { return w.closer.Close() }
 
 var (
-	_ Tool       = (*wrapped)(nil)
-	_ Strict     = (*wrapped)(nil)
-	_ Sequential = (*wrapped)(nil)
-	_ Barrier    = (*wrapped)(nil)
-	_ Resource   = (*wrapped)(nil)
-	_ Annotated  = (*wrapped)(nil)
-	_ Confined   = (*wrapped)(nil)
-	_ Replayable = (*wrapped)(nil)
-	_ Factual    = (*wrapped)(nil)
-	_ Flowing    = (*wrapped)(nil)
-	_ Factual    = (*followed)(nil)
-	_ Flowing    = (*followed)(nil)
-	_ Tool       = (*wrappedCloser)(nil)
-	_ io.Closer  = (*wrappedCloser)(nil)
+	_ Tool        = (*wrapped)(nil)
+	_ Strict      = (*wrapped)(nil)
+	_ Sequential  = (*wrapped)(nil)
+	_ Barrier     = (*wrapped)(nil)
+	_ Resource    = (*wrapped)(nil)
+	_ Annotated   = (*wrapped)(nil)
+	_ Confined    = (*wrapped)(nil)
+	_ Replayable  = (*wrapped)(nil)
+	_ TaskResumer = (*wrapped)(nil)
+	_ Factual     = (*wrapped)(nil)
+	_ Flowing     = (*wrapped)(nil)
+	_ Factual     = (*followed)(nil)
+	_ Flowing     = (*followed)(nil)
+	_ Tool        = (*wrappedCloser)(nil)
+	_ io.Closer   = (*wrappedCloser)(nil)
 )
 
 // Follow returns a tool that stands in for whichever tool current
@@ -238,6 +246,12 @@ func (f *followed) Confined(ctx context.Context, args json.RawMessage) (bool, st
 func (f *followed) Replay(ctx context.Context, args json.RawMessage) Replay {
 	return ReplayOf(ctx, f.current(), args)
 }
+
+func (f *followed) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return ResumeTaskOf(ctx, f.current(), started)
+}
+
+func (f *followed) taskResumerDeclared() bool { return IsTaskResumer(f.current()) }
 
 // Facts asks the tool in force. [FactsOf] reads presence through
 // factsDeclared and then calls Facts, each asking current, so a swap

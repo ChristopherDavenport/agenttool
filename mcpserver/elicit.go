@@ -355,7 +355,7 @@ func (p *parked) wait(ctx context.Context, r *run) (*sdk.CallToolResult, error) 
 		select {
 		case <-r.done:
 			r.finish()
-			return resultOf(r.res, r.err), nil
+			return callResultOf(ctx, r.res, r.err), nil
 		case a := <-r.asks:
 			asks := []*ask{a}
 			for more := true; more; {

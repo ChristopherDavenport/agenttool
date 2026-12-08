@@ -271,7 +271,7 @@ func TestEventsStdioRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	gaps := make(chan struct{}, 4)
-	loop.OnGap = func(context.Context) { gaps <- struct{}{} }
+	loop.OnGap = func(context.Context, string) { gaps <- struct{}{} }
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	got := make(chan string, 4)

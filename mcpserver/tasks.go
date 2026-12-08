@@ -1,0 +1,578 @@
+package mcpserver
+
+// The server half of MCP Tasks (io.modelcontextprotocol/tasks,
+// SEP-2663): a tool that hands back an [agenttool.Result.Task] to a
+// client that declared the extension is answered with a
+// CreateTaskResult, and the task is served by tasks/get, tasks/update
+// and tasks/cancel from an [agenttool.LocalTasks], as agenttool's RFC
+// 0002 defines it.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/agenttool"
+)
+
+// TasksExtension is the extension id of MCP Tasks; mcpclient's byte for
+// byte.
+//
+// Tasks are experimental: the extension is defined for protocol
+// revision 2026-07-28 and later, and agenttool's RFC 0002 is a draft;
+// the API may change in a minor version.
+const TasksExtension = "io.modelcontextprotocol/tasks"
+
+// The methods of the extension this package serves.
+const (
+	TasksGetMethod    = "tasks/get"
+	TasksUpdateMethod = "tasks/update"
+	TasksCancelMethod = "tasks/cancel"
+)
+
+// ImmediateResponseMetaKey is the _meta key of a CreateTaskResult under
+// which the server gives the text the model reads at once.
+const ImmediateResponseMetaKey = "io.modelcontextprotocol/model-immediate-response"
+
+// TasksCodeMissingCapability is the error of a tasks method a client
+// makes without having declared the extension (SEP-2575, Missing
+// Required Capabilities).
+const TasksCodeMissingCapability = -32021
+
+// Defaults of [TasksOptions].
+const (
+	DefaultTaskTTL          = time.Hour
+	DefaultTaskPollInterval = 500 * time.Millisecond
+)
+
+// TasksOptions tunes [AddTasks].
+type TasksOptions struct {
+	// TTL is how long after it was created a task is kept, the ttlMs the
+	// server states; zero is [DefaultTaskTTL]. An ended task is forgotten
+	// once its TTL has passed.
+	TTL time.Duration
+	// PollInterval is the pollIntervalMs the server asks of clients;
+	// zero is [DefaultTaskPollInterval].
+	PollInterval time.Duration
+}
+
+// TaskServer serves the tasks of the tools on one server.
+type TaskServer struct {
+	opts  TasksOptions
+	local *agenttool.LocalTasks
+
+	mu sync.Mutex
+	// toolErr is the error of the work of a task that returned one, by
+	// task id: [agenttool.LocalTasks] keeps it only as the text of an
+	// error result, and MCP says isError.
+	toolErr map[string]*taskOutcome
+	// asked keeps the MCP form of each question a task asked, by task id
+	// and key, so a URL question keeps its elicitation id across reads
+	// and an answer is checked against what was asked.
+	asked map[string]question
+}
+
+type taskOutcome struct{ err error }
+
+// AddTasks serves MCP Tasks on s for the tools mcpserver serves there.
+// A tools/call whose client declared [TasksExtension] in the request's
+// capabilities runs its tool with a [agenttool.Tasks] on the context,
+// whose questions go through the task ([agenttool.LocalTasks]
+// AskThroughTask); a tool that hands back a task is answered with a
+// CreateTaskResult carrying the tool's immediate output under
+// [ImmediateResponseMetaKey]. tasks/get, tasks/update and tasks/cancel
+// are served, refused with [TasksCodeMissingCapability] for a client
+// that did not declare the extension and with -32602 for an id the
+// server does not have. The extension is advertised in the server's
+// capabilities.
+//
+// Tasks live in this process; any client that knows a task's id may
+// read, answer and cancel it, so ids are 128 random bits.
+//
+// Experimental: the SEP's wire may change under it, and RFC 0002 is a
+// draft; the API may change in a minor version.
+func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
+	if o.TTL <= 0 {
+		o.TTL = DefaultTaskTTL
+	}
+	if o.PollInterval <= 0 {
+		o.PollInterval = DefaultTaskPollInterval
+	}
+	ts := &TaskServer{
+		opts:    o,
+		local:   &agenttool.LocalTasks{TTL: o.TTL, AskThroughTask: true},
+		toolErr: map[string]*taskOutcome{},
+		asked:   map[string]question{},
+	}
+	if err := sdk.AddReceivingCustomMethod(s, TasksGetMethod, ts.handleGet); err != nil {
+		return nil, fmt.Errorf("mcpserver: %w", err)
+	}
+	if err := sdk.AddReceivingCustomMethod(s, TasksUpdateMethod, ts.handleUpdate); err != nil {
+		return nil, fmt.Errorf("mcpserver: %w", err)
+	}
+	if err := sdk.AddReceivingCustomMethod(s, TasksCancelMethod, ts.handleCancel); err != nil {
+		return nil, fmt.Errorf("mcpserver: %w", err)
+	}
+	s.AddReceivingMiddleware(ts.middleware)
+	return ts, nil
+}
+
+// Tasks returns the store the server's tasks live in.
+func (ts *TaskServer) Tasks() *agenttool.LocalTasks { return ts.local }
+
+// The extension's wire types.
+
+type wireTask struct {
+	TaskID         string                     `json:"taskId"`
+	Status         string                     `json:"status"`
+	StatusMessage  string                     `json:"statusMessage,omitempty"`
+	CreatedAt      string                     `json:"createdAt"`
+	LastUpdatedAt  string                     `json:"lastUpdatedAt"`
+	TTLMs          *int64                     `json:"ttlMs"`
+	PollIntervalMs int64                      `json:"pollIntervalMs,omitempty"`
+	Result         json.RawMessage            `json:"result,omitempty"`
+	Error          json.RawMessage            `json:"error,omitempty"`
+	InputRequests  map[string]json.RawMessage `json:"inputRequests,omitempty"`
+}
+
+type taskResult struct {
+	sdk.ResultBase
+	ResultType string `json:"resultType"`
+	wireTask
+}
+
+type taskParams struct {
+	sdk.ParamsBase
+	TaskID string `json:"taskId"`
+}
+
+type updateTaskParams struct {
+	sdk.ParamsBase
+	TaskID         string                     `json:"taskId"`
+	InputResponses map[string]json.RawMessage `json:"inputResponses"`
+}
+
+type emptyTaskResult struct {
+	sdk.ResultBase
+	ResultType string `json:"resultType"`
+}
+
+// A tools/call that takes tasks.
+
+// taskSlotKey carries, on the context of a tools/call from a client that
+// takes tasks, where the handler leaves a task the tool handed back.
+type taskSlotKey struct{}
+
+type taskSlot struct {
+	mu   sync.Mutex
+	task agenttool.Task
+}
+
+// callResultOf maps what a tool returned to the call's result, as
+// [resultOf] does, for a call that may have handed back a task: under a
+// tools/call that takes tasks the task is left for [TaskServer] and the
+// immediate output is the result; elsewhere, a task some other harness
+// started is waited for and its end is the result.
+func callResultOf(ctx context.Context, res agenttool.Result, err error) *sdk.CallToolResult {
+	if err != nil || res.Task == nil {
+		return resultOf(res, err)
+	}
+	if slot, ok := ctx.Value(taskSlotKey{}).(*taskSlot); ok {
+		slot.mu.Lock()
+		slot.task = res.Task
+		slot.mu.Unlock()
+		res.Task = nil
+		return resultOf(res, nil)
+	}
+	t := res.Task
+	select {
+	case <-t.Done():
+	case <-ctx.Done():
+		_ = t.Cancel(context.WithoutCancel(ctx))
+		return errorResult(ctx.Err())
+	}
+	st, err := t.State(ctx)
+	switch {
+	case err != nil:
+		return errorResult(err)
+	case st.Status == agenttool.TaskCompleted && st.Result != nil:
+		return resultOf(*st.Result, nil)
+	case st.Status == agenttool.TaskCancelled:
+		return errorResult(fmt.Errorf("mcpserver: the task was cancelled"))
+	case st.Err != nil:
+		return errorResult(st.Err)
+	}
+	return errorResult(fmt.Errorf("mcpserver: the task ended %s", st.Status))
+}
+
+// declaresTasks reports whether a request's client declared the
+// extension: in the request's capabilities from 2026-07-28, in the
+// session's before.
+func declaresTasks(caps *sdk.ClientCapabilities) bool {
+	if caps == nil {
+		return false
+	}
+	_, ok := caps.Extensions[TasksExtension]
+	return ok
+}
+
+// serverTasks is the [agenttool.Tasks] a tool finds under a tools/call
+// that takes tasks: [agenttool.LocalTasks], keeping the work's error.
+type serverTasks struct{ ts *TaskServer }
+
+func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttool.Task, error) {
+	out := &taskOutcome{}
+	t, err := s.ts.local.Start(ctx, func(ctx context.Context) (agenttool.Result, error) {
+		res, err := fn(ctx)
+		if err != nil && ctx.Err() == nil {
+			out.err = err
+		}
+		return res, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.ts.mu.Lock()
+	s.ts.toolErr[t.ID()] = out
+	s.ts.mu.Unlock()
+	go s.ts.expire(t)
+	return t, nil
+}
+
+// expire forgets t once it has ended and its TTL has passed.
+func (ts *TaskServer) expire(t agenttool.Task) {
+	<-t.Done()
+	st, _ := t.State(context.Background())
+	time.AfterFunc(time.Until(st.Created.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
+}
+
+func (ts *TaskServer) forget(id string) {
+	ts.local.Forget(id)
+	ts.mu.Lock()
+	delete(ts.toolErr, id)
+	for k := range ts.asked {
+		if strings.HasPrefix(k, id+"/") {
+			delete(ts.asked, k)
+		}
+	}
+	ts.mu.Unlock()
+}
+
+func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		if strings.HasPrefix(method, "tasks/") {
+			if err := checkTaskHeader(method, req); err != nil {
+				return nil, err
+			}
+		}
+		ctr, isCall := req.(*sdk.CallToolRequest)
+		var slot *taskSlot
+		if isCall && method == "tools/call" && declaresTasks(ctr.ClientCapabilities()) {
+			slot = &taskSlot{}
+			ctx = context.WithValue(ctx, taskSlotKey{}, slot)
+			ctx = agenttool.ContextWithTasks(ctx, serverTasks{ts})
+		}
+		res, err := next(ctx, method, req)
+		if err != nil {
+			return res, err
+		}
+		switch r := res.(type) {
+		case *sdk.InitializeResult:
+			advertiseTasks(r.Capabilities)
+		case *sdk.DiscoverResult:
+			advertiseTasks(r.Capabilities)
+		case *sdk.CallToolResult:
+			if slot == nil {
+				break
+			}
+			slot.mu.Lock()
+			t := slot.task
+			slot.mu.Unlock()
+			if t == nil {
+				break
+			}
+			return ts.created(ctx, t, r)
+		}
+		return res, nil
+	}
+}
+
+// created is the CreateTaskResult of t, with the immediate output imm.
+func (ts *TaskServer) created(ctx context.Context, t agenttool.Task, imm *sdk.CallToolResult) (sdk.Result, error) {
+	st, err := t.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &taskResult{ResultType: "task", wireTask: ts.wire(st, false)}
+	var text []string
+	for _, c := range imm.Content {
+		if tc, ok := c.(*sdk.TextContent); ok {
+			text = append(text, tc.Text)
+		}
+	}
+	meta := sdk.Meta{}
+	for k, v := range imm.Meta {
+		meta[k] = v
+	}
+	if len(text) > 0 {
+		meta[ImmediateResponseMetaKey] = strings.Join(text, "\n")
+	}
+	if len(meta) > 0 {
+		out.Meta = meta
+	}
+	return out, nil
+}
+
+func advertiseTasks(caps *sdk.ServerCapabilities) {
+	if caps == nil {
+		return
+	}
+	if caps.Extensions == nil {
+		caps.Extensions = map[string]any{}
+	}
+	caps.Extensions[TasksExtension] = map[string]any{}
+}
+
+// A task as MCP carries it.
+
+func msPtr(d time.Duration) *int64 {
+	if d <= 0 {
+		return nil
+	}
+	ms := d.Milliseconds()
+	return &ms
+}
+
+// wire maps a task's state; full adds the result, error or questions,
+// which a CreateTaskResult does not carry.
+func (ts *TaskServer) wire(st agenttool.TaskState, full bool) wireTask {
+	wt := wireTask{
+		TaskID:         st.ID,
+		Status:         string(st.Status),
+		StatusMessage:  st.Message,
+		CreatedAt:      st.Created.UTC().Format(time.RFC3339Nano),
+		LastUpdatedAt:  st.Updated.UTC().Format(time.RFC3339Nano),
+		TTLMs:          msPtr(st.TTL),
+		PollIntervalMs: ts.opts.PollInterval.Milliseconds(),
+	}
+	if !full {
+		return wt
+	}
+	switch st.Status {
+	case agenttool.TaskCompleted:
+		var ctr *sdk.CallToolResult
+		ts.mu.Lock()
+		out := ts.toolErr[st.ID]
+		ts.mu.Unlock()
+		switch {
+		case out != nil && out.err != nil:
+			ctr = errorResult(out.err)
+			if st.Result != nil {
+				ctr.Meta = recordMeta(st.Result.Details)
+			}
+		case st.Result != nil:
+			ctr = resultOf(*st.Result, nil)
+		default:
+			ctr = &sdk.CallToolResult{Content: []sdk.Content{}}
+		}
+		if ctr.Content == nil {
+			ctr.Content = []sdk.Content{}
+		}
+		wt.Result, _ = json.Marshal(ctr)
+	case agenttool.TaskFailed:
+		msg := st.Message
+		if st.Err != nil {
+			msg = st.Err.Error()
+		}
+		if msg == "" {
+			msg = "the task failed"
+		}
+		wt.Error, _ = json.Marshal(map[string]any{"code": jsonrpc.CodeInternalError, "message": msg})
+	case agenttool.TaskInputRequired:
+		for key, q := range st.Questions {
+			mq, err := ts.question(st.ID, key, q)
+			if err != nil {
+				continue
+			}
+			raw, err := json.Marshal(map[string]any{"method": "elicitation/create", "params": mq.params})
+			if err != nil {
+				continue
+			}
+			if wt.InputRequests == nil {
+				wt.InputRequests = map[string]json.RawMessage{}
+			}
+			wt.InputRequests[key] = raw
+		}
+	}
+	return wt
+}
+
+// question is the MCP form of the question a task asked under key, made
+// once.
+func (ts *TaskServer) question(id, key string, q agenttool.Elicitation) (question, error) {
+	k := id + "/" + key
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if mq, ok := ts.asked[k]; ok {
+		return mq, nil
+	}
+	mq, err := questionOf(q)
+	if err != nil {
+		return question{}, err
+	}
+	ts.asked[k] = mq
+	return mq, nil
+}
+
+// The tasks methods.
+
+func missingTasksCapability(method string) error {
+	return MissingTasksCapability(fmt.Sprintf("%s: the client did not declare %s", method, TasksExtension))
+}
+
+// requiredTasksData is the data of a -32021 error, which the schema
+// requires: the capabilities the client lacks.
+var requiredTasksData = json.RawMessage(`{"requiredCapabilities":{"extensions":{"` + TasksExtension + `":{}}}}`)
+
+// MissingTasksCapability is the -32021 error ([TasksCodeMissingCapability])
+// with msg, carrying the data the schema requires: the tasks extension
+// as the capability the client did not declare. A server returns it for
+// a tool that must run as a task, called by a client that takes none.
+func MissingTasksCapability(msg string) error {
+	return &jsonrpc.Error{Code: TasksCodeMissingCapability, Message: msg, Data: requiredTasksData}
+}
+
+// checkTaskHeader refuses a tasks request whose Mcp-Name header is not
+// its taskId, which the extension requires over Streamable HTTP from
+// 2026-07-28, with -32020 as events requests are refused.
+func checkTaskHeader(method string, req sdk.Request) error {
+	var h http.Header
+	var id string
+	switch r := req.(type) {
+	case *sdk.ServerRequest[*taskParams]:
+		if r.Extra != nil {
+			h = r.Extra.Header
+		}
+		if r.Params != nil {
+			id = r.Params.TaskID
+		}
+	case *sdk.ServerRequest[*updateTaskParams]:
+		if r.Extra != nil {
+			h = r.Extra.Header
+		}
+		if r.Params != nil {
+			id = r.Params.TaskID
+		}
+	default:
+		return nil
+	}
+	if h == nil || h.Get(protocolHeader) < headersFrom || id == "" {
+		return nil
+	}
+	got := h.Get(nameHeader)
+	if got == "" {
+		return (&mismatch{header: nameHeader, body: id, why: method + ": the Mcp-Name header is missing"}).err().wire()
+	}
+	dec, ok := decodeHeaderValue(got)
+	if !ok {
+		dec = got
+	}
+	if dec != id {
+		return (&mismatch{header: nameHeader, body: id, why: fmt.Sprintf("%s: Mcp-Name %q, params taskId %q", method, dec, id)}).err().wire()
+	}
+	return nil
+}
+
+func unknownTask(id string) error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("Failed to retrieve task: Task not found: %q", id)}
+}
+
+// requestCaps reads the capabilities of a tasks request: its own, from
+// 2026-07-28, else its session's.
+func requestCaps(meta sdk.Meta, session *sdk.ServerSession) *sdk.ClientCapabilities {
+	req := &sdk.ServerRequest[*taskParams]{Session: session, Params: &taskParams{ParamsBase: sdk.ParamsBase{Meta: meta}}}
+	return req.ClientCapabilities()
+}
+
+func (ts *TaskServer) lookup(method string, meta sdk.Meta, session *sdk.ServerSession, id string) (agenttool.Task, error) {
+	if !declaresTasks(requestCaps(meta, session)) {
+		return nil, missingTasksCapability(method)
+	}
+	t, ok := ts.local.Get(id)
+	if !ok {
+		return nil, unknownTask(id)
+	}
+	return t, nil
+}
+
+func (ts *TaskServer) handleGet(ctx context.Context, session *sdk.ServerSession, p *taskParams) (*taskResult, error) {
+	t, err := ts.lookup(TasksGetMethod, p.Meta, session, p.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := t.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &taskResult{ResultType: "complete", wireTask: ts.wire(st, true)}, nil
+}
+
+func (ts *TaskServer) handleCancel(ctx context.Context, session *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {
+	t, err := ts.lookup(TasksCancelMethod, p.Meta, session, p.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.Cancel(ctx); err != nil {
+		return nil, err
+	}
+	return &emptyTaskResult{ResultType: "complete"}, nil
+}
+
+// handleUpdate gives a task the answers to its questions. An answer to
+// a key not outstanding is ignored, as MCP says; one that does not fit
+// its question is the work's error, as it is for a question asked
+// directly.
+func (ts *TaskServer) handleUpdate(ctx context.Context, session *sdk.ServerSession, p *updateTaskParams) (*emptyTaskResult, error) {
+	t, err := ts.lookup(TasksUpdateMethod, p.Meta, session, p.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	ta, ok := t.(agenttool.TaskAnswerer)
+	if !ok {
+		return &emptyTaskResult{ResultType: "complete"}, nil
+	}
+	st, err := t.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for key, raw := range p.InputResponses {
+		q, ok := st.Questions[key]
+		if !ok {
+			continue
+		}
+		mq, err := ts.question(p.TaskID, key, q)
+		if err != nil {
+			continue
+		}
+		var res sdk.ElicitResult
+		var ans agenttool.Answer
+		if err := json.Unmarshal(raw, &res); err != nil {
+			ans = agenttool.Answer{Action: agenttool.ActionCancel, By: agenttool.ByPolicy}
+		} else if ans, err = answerOf(mq, &res); err != nil {
+			// The contract has no way to hand the work an error through
+			// Answer; a malformed answer is a cancel by rule.
+			ans = agenttool.Answer{Action: agenttool.ActionCancel, By: agenttool.ByPolicy, Note: err.Error()}
+		}
+		if err := ta.Answer(ctx, key, ans); err != nil {
+			return nil, err
+		}
+	}
+	return &emptyTaskResult{ResultType: "complete"}, nil
+}

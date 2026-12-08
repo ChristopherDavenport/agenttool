@@ -20,6 +20,12 @@
 //
 // Errors returned from Execute become error outputs the model sees; a
 // tool never encodes an error as normal content.
+//
+// Tasks, a call whose work goes on after it returns ([Task], [Tasks],
+// [RunAsTask]), and events, things that happen with no call waiting
+// ([EventOccurrence], [EventSource], [EventSink]), are experimental:
+// they follow RFC 0002 (docs/rfcs/0002-tasks-and-events.md), which is a
+// draft, and the API may change in a minor version.
 package agenttool
 
 import (
@@ -95,6 +101,12 @@ type Result struct {
 	// of calling the model again. The loop honours it only when every
 	// result in the batch sets it.
 	Terminate bool
+	// Task, when set, says the call's work goes on as a task: Output is
+	// what the model reads now, and the call's real result is the
+	// task's, which the harness delivers when the task ends. A tool sets
+	// it only through [RunAsTask] or a [Tasks] on its context; see
+	// RFC 0002.
+	Task Task
 }
 
 // ProgressInfo, when set as the Details of a progress update, carries
@@ -738,7 +750,7 @@ func NewFunc(name, description string, parameters json.RawMessage, fn func(ctx c
 	for _, opt := range opts {
 		opt(&o)
 	}
-	f := &funcTool{name: name, description: description, schema: parameters, fn: fn, strict: o.strict, sequential: o.sequential, barrier: o.barrier, resource: o.resource, annotations: o.annotations, confined: o.confined, replay: o.replay, facts: o.facts, flow: o.flow}
+	f := &funcTool{name: name, description: description, schema: parameters, fn: fn, strict: o.strict, sequential: o.sequential, barrier: o.barrier, resource: o.resource, annotations: o.annotations, confined: o.confined, replay: o.replay, resume: o.resume, facts: o.facts, flow: o.flow}
 	if o.closer != nil {
 		return &funcToolCloser{funcTool: f, close: o.closer}
 	}
@@ -757,6 +769,7 @@ type funcTool struct {
 	annotations Annotations
 	confined    func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay      func(ctx context.Context, args json.RawMessage) Replay
+	resume      func(ctx context.Context, started Background) (Task, error)
 	facts       func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow        *Flow
 }
@@ -777,6 +790,12 @@ func (f *funcTool) Confined(ctx context.Context, args json.RawMessage) (bool, st
 func (f *funcTool) Replay(ctx context.Context, args json.RawMessage) Replay {
 	return replayBy(f.replay, ctx, args)
 }
+
+func (f *funcTool) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return resumeBy(f.resume, ctx, started)
+}
+
+func (f *funcTool) taskResumerDeclared() bool { return f.resume != nil }
 
 func (f *funcTool) Facts(ctx context.Context, args json.RawMessage) (Facts, error) {
 	return factsBy(f.facts, ctx, args)
@@ -800,14 +819,15 @@ type funcToolCloser struct {
 func (f *funcToolCloser) Close() error { return f.close() }
 
 var (
-	_ Tool       = (*funcTool)(nil)
-	_ Sequential = (*funcTool)(nil)
-	_ Barrier    = (*funcTool)(nil)
-	_ Strict     = (*funcTool)(nil)
-	_ Resource   = (*funcTool)(nil)
-	_ Annotated  = (*funcTool)(nil)
-	_ Confined   = (*funcTool)(nil)
-	_ Replayable = (*funcTool)(nil)
-	_ Factual    = (*funcTool)(nil)
-	_ io.Closer  = (*funcToolCloser)(nil)
+	_ Tool        = (*funcTool)(nil)
+	_ Sequential  = (*funcTool)(nil)
+	_ Barrier     = (*funcTool)(nil)
+	_ Strict      = (*funcTool)(nil)
+	_ Resource    = (*funcTool)(nil)
+	_ Annotated   = (*funcTool)(nil)
+	_ Confined    = (*funcTool)(nil)
+	_ Replayable  = (*funcTool)(nil)
+	_ TaskResumer = (*funcTool)(nil)
+	_ Factual     = (*funcTool)(nil)
+	_ io.Closer   = (*funcToolCloser)(nil)
 )

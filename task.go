@@ -1,0 +1,596 @@
+package agenttool
+
+// Tasks: a call that answers "started" and finishes later, as RFC 0002
+// (docs/rfcs/0002-tasks-and-events.md) defines them.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"runtime/debug"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// TaskStatus is where a task is in its life. The values are MCP's
+// (io.modelcontextprotocol/tasks, protocol revision 2026-07-28) byte for
+// byte, so the MCP binding copies them across.
+type TaskStatus string
+
+const (
+	// TaskWorking is a task still running.
+	TaskWorking TaskStatus = "working"
+	// TaskInputRequired is a task waiting on answers to its
+	// [TaskState.Questions]; see [TaskAnswerer].
+	TaskInputRequired TaskStatus = "input_required"
+	// TaskCompleted is a task that produced its result. A tool error is
+	// a completed task whose result is the error result, as it is for a
+	// call that did not run as a task: the call ran and said it failed.
+	TaskCompleted TaskStatus = "completed"
+	// TaskFailed is a task that could not produce a result at all: the
+	// work panicked, was lost with the process that ran it, expired, or
+	// the transport to it failed. [TaskState.Err] says which.
+	TaskFailed TaskStatus = "failed"
+	// TaskCancelled is a task that stopped because it was cancelled.
+	TaskCancelled TaskStatus = "cancelled"
+)
+
+// Terminal reports whether s is an end: completed, failed or cancelled.
+func (s TaskStatus) Terminal() bool {
+	return s == TaskCompleted || s == TaskFailed || s == TaskCancelled
+}
+
+// TaskState is a task as seen at one moment.
+type TaskState struct {
+	ID     string
+	Status TaskStatus
+	// Message describes the state for a reader, the model included:
+	// progress while working, what is wanted while input is required,
+	// why it failed. May be empty.
+	Message string
+	// Created and Updated are when the task began and last changed.
+	Created, Updated time.Time
+	// TTL is how long after Created the task's owner keeps it; zero is
+	// no limit. A remote owner may discard it after.
+	TTL time.Duration
+	// Result is the call's result, on a completed task only.
+	Result *Result
+	// Err is why the task failed, on a failed task. On a handle that
+	// stopped following its task before the task ended, Err wraps
+	// [ErrTaskDetached] and Status is the last status the handle saw,
+	// which is not terminal: the task may go on at its owner.
+	Err error
+	// Questions are what the task waits on, keyed by an id unique over
+	// the task's life, on a task whose status is input required only.
+	Questions map[string]Elicitation
+}
+
+// Task is the handle of a call's work that goes on after the call
+// returned. A tool hands one back in [Result.Task]; the harness, not
+// the tool, then owns waiting for it, reading its end and recording it.
+//
+// Done is the signal: a harness waits on it and never polls. A task
+// whose owner is remote closes Done from whatever its binding offers,
+// a push or polling, so how the end is learned is the binding's and not
+// the harness's.
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
+type Task interface {
+	// ID is the task's handle, stable for its life. A remote task's ID
+	// is its owner's, which is how a resumed session asks for it again
+	// ([TaskResumer]).
+	ID() string
+	// State reads the task now. An error is failing to read it, not the
+	// task failing, which is a state.
+	State(ctx context.Context) (TaskState, error)
+	// Done is closed once the task's status is terminal, or once the
+	// handle can no longer follow it ([ErrTaskDetached]).
+	Done() <-chan struct{}
+	// Cancel asks the task to stop. It is cooperative, as MCP's is: it
+	// returns once the request is taken, the task may still end in
+	// another status if the work finished first, and Done is closed
+	// when it has ended.
+	Cancel(ctx context.Context) error
+}
+
+// TaskAnswerer is implemented by a [Task] that can be given the answers
+// to its questions: MCP's tasks/update. An answer to a key not
+// outstanding is ignored, as MCP says.
+type TaskAnswerer interface {
+	Answer(ctx context.Context, key string, a Answer) error
+}
+
+// TaskResumer is an optional property of a tool whose tasks can be
+// found again after the process that started them ended. On resuming a
+// session, a harness hands it the latest started [Background] record of
+// each task that has no ended one, and it returns a handle to the task
+// again: a remote server's task by its ID, local work by the Ref its
+// producer wrote ([SetTaskRef]). Work it cannot re-attach to, a process
+// whose output went with the process that read it, it may end, and it
+// then returns an error wrapping [ErrTaskLost] that says what it did,
+// which the harness writes as the ended record's reason. A tool that
+// does not resume, [IsTaskResumer] false, has tasks the harness records
+// as lost.
+type TaskResumer interface {
+	ResumeTask(ctx context.Context, started Background) (Task, error)
+}
+
+// taskResumerDeclared is implemented by the tools this package builds
+// and its wrappers, which are TaskResumers whether or not
+// [WithTaskResumer] was given, so that IsTaskResumer can tell.
+type taskResumerDeclared interface {
+	taskResumerDeclared() bool
+}
+
+// IsTaskResumer reports whether t finds its tasks again: a tool built
+// with [WithTaskResumer], a wrapper around one, or any other
+// [TaskResumer]. Its presence alone says nothing for a tool this
+// package built.
+func IsTaskResumer(t Tool) bool {
+	if d, ok := t.(taskResumerDeclared); ok {
+		return d.taskResumerDeclared()
+	}
+	_, ok := t.(TaskResumer)
+	return ok
+}
+
+// ResumeTaskOf finds the task started names again through t, when t
+// resumes tasks ([IsTaskResumer]); otherwise it reports [ErrTaskLost].
+func ResumeTaskOf(ctx context.Context, t Tool, started Background) (Task, error) {
+	r, ok := t.(TaskResumer)
+	if !ok || !IsTaskResumer(t) {
+		return nil, ErrTaskLost
+	}
+	return r.ResumeTask(ctx, started)
+}
+
+// TaskFunc is the work a task runs. Its context is detached from the
+// call that started it: the call's cancellation does not reach it, its
+// values (the recorder, the call, the elicitor, the inbox) do, and the
+// task's Cancel cancels it.
+type TaskFunc func(ctx context.Context) (Result, error)
+
+// Tasks is a harness's capability to take a call's work as a task. A
+// tool finds it on its context ([TasksFrom]) as it finds the
+// [Elicitor]. Its presence is the harness saying it takes tasks, which
+// is what MCP's per-request extension capability says: a tool MUST NOT
+// hand back a task to a harness that did not put one there, since that
+// harness would show the immediate result as the call's whole answer.
+//
+// Experimental: RFC 0002 is a draft; the API may change in a minor
+// version.
+type Tasks interface {
+	// Start runs fn as a task and returns its handle at once. It MUST
+	// write the task's started [Background] record, beside the call on
+	// ctx, before fn runs, so a session cut at any later point records
+	// that the call's work began as this task (RFC 0002, Replay and
+	// resume). It MUST give fn the values of ctx, detaching only its
+	// cancellation.
+	Start(ctx context.Context, fn TaskFunc) (Task, error)
+}
+
+type tasksKey struct{}
+
+// ContextWithTasks returns ctx carrying t. A nil t removes any already
+// on the context, so a tool under it runs its work in the call.
+func ContextWithTasks(ctx context.Context, t Tasks) context.Context {
+	return context.WithValue(ctx, tasksKey{}, t)
+}
+
+// TasksFrom returns the task capability on ctx, if any.
+func TasksFrom(ctx context.Context) (Tasks, bool) {
+	t, ok := ctx.Value(tasksKey{}).(Tasks)
+	return t, ok && t != nil
+}
+
+// RunAsTask is how a tool decides to be a task. With a [Tasks] on ctx
+// it starts fn there and returns immediate, the result the model reads
+// now (MCP's model-immediate-response), with the task in it. Without
+// one it runs fn in the call and returns its result, so the same tool
+// works under a harness that takes no tasks, only slower.
+func RunAsTask(ctx context.Context, immediate Result, fn TaskFunc) (Result, error) {
+	ts, ok := TasksFrom(ctx)
+	if !ok {
+		return fn(ctx)
+	}
+	t, err := ts.Start(ctx, fn)
+	if err != nil {
+		return Result{}, err
+	}
+	immediate.Task = t
+	return immediate, nil
+}
+
+// RunAsTaskFunc is [RunAsTask] for a tool whose immediate result names
+// the task, or something the work learns as it starts: immediate is
+// called with the handle once the task is started. Without a [Tasks] on
+// ctx it runs fn in the call and immediate is not called.
+func RunAsTaskFunc(ctx context.Context, fn TaskFunc, immediate func(Task) Result) (Result, error) {
+	ts, ok := TasksFrom(ctx)
+	if !ok {
+		return fn(ctx)
+	}
+	t, err := ts.Start(ctx, fn)
+	if err != nil {
+		return Result{}, err
+	}
+	res := immediate(t)
+	res.Task = t
+	return res, nil
+}
+
+// SetTaskRef writes the started record of the task ctx runs under
+// again, carrying ref: what the producer needs to find its work again,
+// or end it, after the process that ran it ended (a process group, a
+// job id), opaque to everyone else. A reader takes the latest started
+// record. Outside a task it does nothing.
+func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
+	lt, ok := ctx.Value(localTaskKey{}).(*localTask)
+	if !ok {
+		return nil
+	}
+	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, Ref: ref})
+}
+
+// BackgroundKindTask is the Kind of the [Background] records of a task.
+const BackgroundKindTask = "task"
+
+// TaskOutput is an optional property of a [Task] whose owner keeps what
+// its work prints while it runs. since is a byte offset into the whole
+// output; Output returns what is still kept from there, and next, the
+// offset after the last byte so far. When the owner no longer keeps
+// since, text starts later, and next-len(text)-since bytes were dropped.
+// It never blocks: a reader that wants to wait waits on Done or a timer.
+// MCP has no channel for it: a remote task shows its message instead.
+type TaskOutput interface {
+	Output(ctx context.Context, since int64) (text []byte, next int64, err error)
+}
+
+// TaskWriter is where the work of a task writes its output, as
+// [SetTaskMessage] is where it says how it is going. Outside a task
+// whose owner keeps output it is io.Discard.
+func TaskWriter(ctx context.Context) io.Writer {
+	if b, ok := ctx.Value(outputKey{}).(*tail); ok {
+		return b
+	}
+	return io.Discard
+}
+
+type outputKey struct{}
+
+// tail keeps the last max bytes written, counting all of them.
+type tail struct {
+	mu    sync.Mutex
+	buf   []byte
+	total int64
+	max   int
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		t.buf = append(t.buf[:0:0], t.buf[over:]...)
+	}
+	t.total += int64(len(p))
+	return len(p), nil
+}
+
+func (t *tail) Output(_ context.Context, since int64) ([]byte, int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	start := t.total - int64(len(t.buf))
+	since = max(since, start)
+	since = min(since, t.total)
+	return append([]byte(nil), t.buf[since-start:]...), t.total, nil
+}
+
+// SetTaskMessage sets the message of the task ctx runs under, for work
+// to say how it is going. Outside a task it does nothing.
+func SetTaskMessage(ctx context.Context, msg string) {
+	if lt, ok := ctx.Value(localTaskKey{}).(*localTask); ok {
+		lt.update(func(s *TaskState) { s.Message = msg })
+	}
+}
+
+// LocalTasks is [Tasks] in this process: the reference implementation,
+// for a harness running its own tools and for a server serving them as
+// tasks. Its tasks end with the process.
+type LocalTasks struct {
+	// TTL is the TTL each task states; zero for none. LocalTasks keeps
+	// tasks until Forget, whatever it says.
+	TTL time.Duration
+	// AskThroughTask routes the work's questions through the task: an
+	// elicitation the work makes turns the task input required, with
+	// the question in its state, until [TaskAnswerer.Answer] answers
+	// it. Set it where the asker is remote and reads the task, a server
+	// serving tasks over MCP. Unset, the work asks the elicitor of the
+	// call that started it, which is right for a harness running its own
+	// tools.
+	AskThroughTask bool
+	// KeepOutput is how many bytes of each task's output, what its work
+	// writes to [TaskWriter], are kept for [TaskOutput]. Zero keeps none,
+	// and the handles do not implement TaskOutput.
+	KeepOutput int
+
+	mu    sync.Mutex
+	tasks map[string]*localTask
+}
+
+// Start implements [Tasks].
+func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
+	id, err := taskID()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	rec := context.WithoutCancel(ctx)
+	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now}); err != nil {
+		return nil, fmt.Errorf("agenttool: task %s: the started record: %w", id, err)
+	}
+	wctx, cancel := context.WithCancel(rec)
+	lt := &localTask{
+		id:      id,
+		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now, TTL: l.TTL},
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		waiting: map[string]chan Answer{},
+		rec:     rec,
+	}
+	lt.handle = lt
+	if l.KeepOutput > 0 {
+		lt.out = &tail{max: l.KeepOutput}
+		lt.handle = &outputTask{lt}
+		wctx = context.WithValue(wctx, outputKey{}, lt.out)
+	}
+	wctx = context.WithValue(wctx, localTaskKey{}, lt)
+	if l.AskThroughTask {
+		wctx = ContextWithElicitor(wctx, lt.ask)
+	}
+	l.mu.Lock()
+	if l.tasks == nil {
+		l.tasks = map[string]*localTask{}
+	}
+	l.tasks[id] = lt
+	l.mu.Unlock()
+	go lt.run(wctx, fn)
+	return lt.handle, nil
+}
+
+// Get returns the task with id, which is how a server answers
+// tasks/get, tasks/update and tasks/cancel. An unknown id is false.
+func (l *LocalTasks) Get(id string) (Task, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lt, ok := l.tasks[id]
+	if !ok {
+		return nil, false
+	}
+	return lt.handle, true
+}
+
+// Forget drops an ended task, so Get no longer finds it. A task still
+// running is kept.
+func (l *LocalTasks) Forget(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if lt, ok := l.tasks[id]; ok {
+		select {
+		case <-lt.done:
+			delete(l.tasks, id)
+		default:
+		}
+	}
+}
+
+type localTaskKey struct{}
+
+type localTask struct {
+	id      string
+	mu      sync.Mutex
+	state   TaskState
+	cancel  context.CancelFunc
+	done    chan struct{}
+	asked   int
+	waiting map[string]chan Answer
+	// why is the reason the task was cancelled, from the first Cancel
+	// that gave one.
+	why string
+	// rec carries the call and the recorder the records are written
+	// with, without cancellation.
+	rec context.Context
+	// out keeps the output under KeepOutput, and handle is what Start
+	// and Get return: the task, or the task with its output.
+	out    *tail
+	handle Task
+}
+
+// outputTask is a local task whose owner keeps its output.
+type outputTask struct{ *localTask }
+
+// Output implements [TaskOutput].
+func (t *outputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
+	return t.out.Output(ctx, since)
+}
+
+func taskID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("agenttool: task id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func (t *localTask) run(ctx context.Context, fn TaskFunc) {
+	res, err, panicked := func() (res Result, err error, panicked error) {
+		defer func() {
+			if v := recover(); v != nil {
+				panicked = &PanicError{Tool: "task", Value: v, Stack: debug.Stack()}
+			}
+		}()
+		res, err = fn(ctx)
+		return res, err, nil
+	}()
+	t.mu.Lock()
+	why := t.why
+	t.mu.Unlock()
+	t.update(func(s *TaskState) {
+		switch {
+		case panicked != nil:
+			s.Status, s.Err, s.Message = TaskFailed, panicked, panicked.Error()
+		case ctx.Err() != nil:
+			s.Status = TaskCancelled
+			s.Message = why
+		case err != nil:
+			r := ErrorResult(err)
+			s.Status, s.Result = TaskCompleted, &r
+		default:
+			s.Status, s.Result = TaskCompleted, &res
+		}
+		s.Questions = nil
+	})
+	st, _ := t.State(ctx)
+	reason := string(st.Status)
+	switch {
+	case st.Status == TaskFailed && st.Err != nil:
+		reason += ": " + st.Err.Error()
+	case st.Status == TaskCancelled && st.Message != "":
+		reason += ": " + st.Message
+	}
+	_ = WriteRecord(t.rec, Background{Phase: BackgroundEnded, Kind: BackgroundKindTask, ID: t.id, At: time.Now().UTC(), Reason: reason})
+	t.cancel()
+	close(t.done)
+}
+
+func (t *localTask) update(fn func(*TaskState)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.state.Status.Terminal() {
+		return
+	}
+	fn(&t.state)
+	t.state.Updated = time.Now().UTC()
+}
+
+func (t *localTask) ID() string { return t.id }
+
+func (t *localTask) State(context.Context) (TaskState, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.state
+	if len(s.Questions) > 0 {
+		qs := make(map[string]Elicitation, len(s.Questions))
+		for k, q := range s.Questions {
+			qs[k] = q
+		}
+		s.Questions = qs
+	}
+	return s, nil
+}
+
+func (t *localTask) Done() <-chan struct{} { return t.done }
+
+func (t *localTask) Cancel(ctx context.Context) error {
+	if why, ok := cancelReasonFrom(ctx); ok {
+		t.mu.Lock()
+		if t.why == "" {
+			t.why = why
+		}
+		t.mu.Unlock()
+	}
+	t.cancel()
+	return nil
+}
+
+type cancelReasonKey struct{}
+
+// ContextWithCancelReason returns ctx carrying why a task is being
+// cancelled, for a [Task.Cancel] made with it: "session closed", "by the
+// model", "by the user". An owner that keeps it, [LocalTasks], says it
+// in the cancelled state's message and the ended record's reason, so a
+// reader tells a close from a cancel. MCP's tasks/cancel carries none;
+// a remote owner says what it says.
+func ContextWithCancelReason(ctx context.Context, why string) context.Context {
+	return context.WithValue(ctx, cancelReasonKey{}, why)
+}
+
+func cancelReasonFrom(ctx context.Context) (string, bool) {
+	why, ok := ctx.Value(cancelReasonKey{}).(string)
+	return why, ok && why != ""
+}
+
+// TaskIDFrom returns the ID of the task ctx runs under, and false outside
+// one. An inbox reads it to name the task an event came from, and to
+// bound each task's events apart from its tool's others.
+func TaskIDFrom(ctx context.Context) (string, bool) {
+	lt, ok := ctx.Value(localTaskKey{}).(*localTask)
+	if !ok {
+		return "", false
+	}
+	return lt.id, true
+}
+
+// ask is the elicitor of work under AskThroughTask: the question goes
+// into the task's state, which turns input required, until Answer.
+func (t *localTask) ask(ctx context.Context, q Elicitation) (Answer, error) {
+	ch := make(chan Answer, 1)
+	t.mu.Lock()
+	t.asked++
+	key := "q" + strconv.Itoa(t.asked)
+	t.waiting[key] = ch
+	t.mu.Unlock()
+	t.update(func(s *TaskState) {
+		if s.Questions == nil {
+			s.Questions = map[string]Elicitation{}
+		}
+		s.Questions[key] = q
+		s.Status = TaskInputRequired
+	})
+	defer t.update(func(s *TaskState) {
+		delete(s.Questions, key)
+		if len(s.Questions) == 0 {
+			s.Status = TaskWorking
+		}
+	})
+	select {
+	case a := <-ch:
+		return a, nil
+	case <-ctx.Done():
+		t.mu.Lock()
+		delete(t.waiting, key)
+		t.mu.Unlock()
+		return Answer{Action: ActionCancel}, ctx.Err()
+	}
+}
+
+// Answer implements [TaskAnswerer].
+func (t *localTask) Answer(_ context.Context, key string, a Answer) error {
+	t.mu.Lock()
+	ch, ok := t.waiting[key]
+	delete(t.waiting, key)
+	t.mu.Unlock()
+	if ok {
+		ch <- a
+	}
+	return nil
+}
+
+// ErrTaskLost is the error of a task its owner no longer has: it ran in
+// a process that ended, or expired. A harness that resumes a session
+// records a task it cannot resume as failed with it.
+var ErrTaskLost = errors.New("agenttool: the task was lost")
+
+// ErrTaskDetached is the error of a handle that can no longer follow
+// its task, its owner's connection closed, while the task may still run
+// there. Its Done is closed, but its State keeps the last status it saw,
+// which is not terminal, with this as Err: the handle stopped, not the
+// task. Unlike [ErrTaskLost], the harness keeps the task's started
+// record open, so a resumed session finds it again ([TaskResumer]).
+var ErrTaskDetached = errors.New("agenttool: the task's owner is no longer reachable")

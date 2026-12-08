@@ -453,7 +453,7 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 		ctx = agenttool.WithCall(ctx, call)
 		if r == nil {
 			res, err := tl.Execute(ctx, call)
-			return resultOf(res, err), nil
+			return callResultOf(ctx, res, err), nil
 		}
 		go func() {
 			defer close(r.done)

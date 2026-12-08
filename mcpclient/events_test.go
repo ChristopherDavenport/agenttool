@@ -379,9 +379,9 @@ func TestEventsLoop(t *testing.T) {
 		},
 	}
 	cursors := NewMemoryCursors()
-	gaps := 0
+	var gaps []string
 	h := &loopHarness{f: f}
-	err := h.run(t, EventLoop{Name: "n", Cursors: cursors, OnGap: func(context.Context) { gaps++ }}, nil)
+	err := h.run(t, EventLoop{Name: "n", Cursors: cursors, OnGap: func(_ context.Context, cursor string) { gaps = append(gaps, cursor) }}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("RunEvents = %v, want the context's error", err)
 	}
@@ -391,8 +391,8 @@ func TestEventsLoop(t *testing.T) {
 	if want := []time.Duration{9 * time.Second, time.Second, 3 * time.Second}; fmt.Sprint(h.waits) != fmt.Sprint(want) {
 		t.Errorf("waits %v, want %v", h.waits, want)
 	}
-	if gaps != 1 {
-		t.Errorf("OnGap called %d times, want 1", gaps)
+	if fmt.Sprint(gaps) != "[c4]" {
+		t.Errorf("OnGap called with %v, want once at c4, the cursor the loop resumes from", gaps)
 	}
 	got, _ := cursors.Load(context.Background(), EventKey("n", nil))
 	if got == nil || *got != "c4" {

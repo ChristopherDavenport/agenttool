@@ -133,6 +133,7 @@ type options struct {
 	onRefreshError func(error)
 	elicitation    bool
 	events         bool
+	tasks          bool
 	claims         bool
 	hints          bool
 	// host is the roots and log messages the host takes part in; see
@@ -618,6 +619,11 @@ type Remote struct {
 	// running, which is the calls a question from an older server may
 	// belong to.
 	asking map[int64]context.CancelCauseFunc
+
+	// tasksCtx is the life of the tasks the remote watches, which Close
+	// ends through endTasks; see [WithTasks].
+	tasksCtx context.Context
+	endTasks context.CancelFunc
 }
 
 // claimEntry is what the remote keeps of a listed tool to answer
@@ -659,6 +665,10 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 	s := &Remote{opts: o, progress: make(map[string]func(agenttool.Result)), running: make(map[int64]runningCall), asking: make(map[int64]context.CancelCauseFunc), settledCh: make(chan struct{}), notified: make(chan struct{}), grace: DefaultNotificationGrace, cancelGrace: cancelGrace, reconnectTimeout: reconnectTimeout}
 	if o.grace != nil {
 		s.grace = *o.grace
+	}
+	s.tasksCtx, s.endTasks = context.WithCancel(context.Background())
+	if o.tasks {
+		t = &tasksTransport{inner: t}
 	}
 
 	clientOpts := o.clientOpts
@@ -966,6 +976,9 @@ func (s *Remote) Await(ctx context.Context) error {
 // session is closed once, whether by Close or by a restart releasing
 // it, and Close waits for a close already in flight.
 func (s *Remote) Close() error {
+	if s.endTasks != nil {
+		s.endTasks()
+	}
 	s.mu.Lock()
 	s.closed = true
 	for _, c := range s.running {
@@ -1049,6 +1062,11 @@ func (s *Remote) wrap(l *link, t *sdk.Tool, def string) (agenttool.Tool, error) 
 	} else if flow, ok := flowOf(t, meta, s.opts.claims); ok {
 		opts = append(opts, agenttool.WithFlow(flow))
 	}
+	if s.opts.tasks {
+		opts = append(opts, agenttool.WithTaskResumer(func(ctx context.Context, started agenttool.Background) (agenttool.Task, error) {
+			return s.ResumeTask(ctx, started.ID)
+		}))
+	}
 	out, err := outputCheckOf(t)
 	if err != nil {
 		s.outputUnchecked(name, err)
@@ -1122,6 +1140,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 	}
 	params := &sdk.CallToolParams{Name: remote, Arguments: args}
 	params.Meta = s.opts.host.callMeta()
+	s.markNoTasks(ctx, params)
 	if _, ok := agenttool.CallFrom(ctx); !ok {
 		ctx = agenttool.WithCall(ctx, call)
 	}
@@ -1215,6 +1234,9 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		// caller turned that off, and then the result is a request for
 		// input, not an outcome: read as one, it is an empty success.
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: the server needs input the client did not give; multi round-trip handling is off", remote)
+	}
+	if wt, imm, ok := callTaskOf(res); ok && s.opts.tasks {
+		return s.taskCallResult(ctx, res, wt, imm)
 	}
 	if s.seen.Load() == before && !plan.readOnly {
 		// The server may notify after it answers, and the reference
