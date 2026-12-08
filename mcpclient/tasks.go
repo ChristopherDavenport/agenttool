@@ -468,7 +468,7 @@ func (t *remoteTask) poll(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			t.end(fmt.Errorf("mcp: task %s: no longer watched: %w", t.id, ErrClosed))
+			t.end(fmt.Errorf("mcp: task %s: no longer watched: %w: %w", t.id, agenttool.ErrTaskDetached, ErrClosed))
 			return
 		case <-timer.C:
 		case <-t.kick:

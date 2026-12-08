@@ -7,20 +7,34 @@ versions may break the API.
 
 ## Unreleased
 
-- Added (draft, RFC 0002): tasks, a call whose work goes on after it
-  returns. `Task` is the handle a harness waits on, reads, cancels and
-  answers; a tool hands one back in `Result.Task` through `RunAsTask`,
-  only when the harness put a `Tasks` on its context, and otherwise runs
-  its work in the call. `LocalTasks` is the in-process owner. The
-  statuses and rules are MCP's Tasks extension (2026-07-28); a proof of
-  concept in mcpclient's tests runs MCP Tasks over go-sdk v1.8.0.
+- Added (draft, RFC 0002 draft 0.2): tasks, a call whose work goes on
+  after it returns. `Task` is the handle a harness waits on, reads,
+  cancels and answers; a tool hands one back in `Result.Task` through
+  `RunAsTask` or `RunAsTaskFunc`, only when the harness put a `Tasks` on
+  its context, and otherwise runs its work in the call. `LocalTasks` is
+  the in-process owner: it writes the call's `Background` started record
+  before the work runs and the ended one when it ends, and keeps output
+  for `TaskOutput` under `KeepOutput`. Work says how it is going with
+  `SetTaskMessage`, writes output to `TaskWriter`, and names what finds
+  it again with `SetTaskRef` (`Background.Ref`). `TaskResumer`, a tool
+  property declared with `WithTaskResumer` and read with
+  `IsTaskResumer` and `ResumeTaskOf`, finds a task again from its
+  started record. The statuses and rules are MCP's Tasks extension
+  (2026-07-28).
 - Added (draft, RFC 0002): events, things that happen with no call
   waiting. `EventOccurrence` is one; an `EventSource` delivers them in
   order to an `EventSink` from a cursor, and says when it no longer
-  reaches back (`Gap`). A tool emits through the harness's inbox on its
-  context (`ContextWithEvents`, `EventsFrom`). `LocalEvents` is an
-  in-process source and sink with replay. The fields are MCP Events'
-  (SEP-3415).
+  reaches back, or never issued the cursor (`Gap`). A tool emits through
+  the harness's inbox on its context (`ContextWithEvents`, `EventsFrom`).
+  `LocalEvents` is an in-process source and sink with replay. The fields
+  are MCP Events' (SEP-3415).
+- Added (draft): mcpclient `WithTasks`, the client half of MCP Tasks: a
+  task reply becomes a `Result` with a remote `Task`, `TaskHeaders` sets
+  `Mcp-Name`, and `Remote.ResumeTask` finds a task again. mcpserver
+  `AddTasks`, the server half: tools handing back tasks are served as
+  MCP tasks, with `tasks/get`, `tasks/update` and `tasks/cancel`;
+  `MissingTasksCapability` is the -32021 error. The server passes the MCP
+  conformance suite's tasks scenarios (`mcpserver/examples/tasks-conformance`).
 
 ## v0.0.34 - 2026-12-06
 

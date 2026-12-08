@@ -29,7 +29,7 @@ type options struct {
 	closer       func() error
 	confined     func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay       func(ctx context.Context, args json.RawMessage) Replay
-	resume       func(ctx context.Context, id string) (Task, error)
+	resume       func(ctx context.Context, started Background) (Task, error)
 	facts        func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow         *Flow
 }
@@ -87,10 +87,11 @@ func WithReplay(fn func(ctx context.Context, args json.RawMessage) Replay) Optio
 	return func(o *options) { o.replay = fn }
 }
 
-// WithTaskResumer has the tool find a task it handed back before, by
-// its ID, through fn; see [TaskResumer]. A tool built without it, or
-// with a nil fn, finds none, and [ResumeTaskOf] reports [ErrTaskLost].
-func WithTaskResumer(fn func(ctx context.Context, id string) (Task, error)) Option {
+// WithTaskResumer has the tool find a task it handed back before, from
+// the task's started record, through fn; see [TaskResumer]. A tool built
+// without it, or with a nil fn, finds none: [IsTaskResumer] reports
+// false and [ResumeTaskOf] reports [ErrTaskLost].
+func WithTaskResumer(fn func(ctx context.Context, started Background) (Task, error)) Option {
 	return func(o *options) { o.resume = fn }
 }
 
@@ -198,7 +199,7 @@ type typed[Args, Out any] struct {
 	annotations Annotations
 	confined    func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay      func(ctx context.Context, args json.RawMessage) Replay
-	resume      func(ctx context.Context, id string) (Task, error)
+	resume      func(ctx context.Context, started Background) (Task, error)
 	facts       func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow        *Flow
 	fn          func(context.Context, Args) (Out, error)
@@ -251,9 +252,11 @@ func (t *typed[Args, Out]) Replay(ctx context.Context, args json.RawMessage) Rep
 }
 
 // ResumeTask finds a task again, as [WithTaskResumer] set.
-func (t *typed[Args, Out]) ResumeTask(ctx context.Context, id string) (Task, error) {
-	return resumeBy(t.resume, ctx, id)
+func (t *typed[Args, Out]) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return resumeBy(t.resume, ctx, started)
 }
+
+func (t *typed[Args, Out]) taskResumerDeclared() bool { return t.resume != nil }
 
 // Facts reports what a call would touch, as [WithFacts] set.
 func (t *typed[Args, Out]) Facts(ctx context.Context, args json.RawMessage) (Facts, error) {
@@ -276,11 +279,11 @@ func confinedBy(fn func(context.Context, json.RawMessage) (bool, string), ctx co
 	return fn(ctx, args)
 }
 
-func resumeBy(fn func(context.Context, string) (Task, error), ctx context.Context, id string) (Task, error) {
+func resumeBy(fn func(context.Context, Background) (Task, error), ctx context.Context, started Background) (Task, error) {
 	if fn == nil {
 		return nil, ErrTaskLost
 	}
-	return fn(ctx, id)
+	return fn(ctx, started)
 }
 
 func replayBy(fn func(context.Context, json.RawMessage) Replay, ctx context.Context, args json.RawMessage) Replay {

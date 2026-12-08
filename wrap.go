@@ -114,9 +114,11 @@ func (w *wrapped) Replay(ctx context.Context, args json.RawMessage) Replay {
 }
 
 // ResumeTask forwards to the tool, which owns its tasks.
-func (w *wrapped) ResumeTask(ctx context.Context, id string) (Task, error) {
-	return ResumeTaskOf(ctx, w.Tool, id)
+func (w *wrapped) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return ResumeTaskOf(ctx, w.Tool, started)
 }
+
+func (w *wrapped) taskResumerDeclared() bool { return IsTaskResumer(w.Tool) }
 
 // Facts forwards the tool's claim, which is exec's to keep: a wrapper
 // whose exec runs something other than what the tool claims reports
@@ -245,9 +247,11 @@ func (f *followed) Replay(ctx context.Context, args json.RawMessage) Replay {
 	return ReplayOf(ctx, f.current(), args)
 }
 
-func (f *followed) ResumeTask(ctx context.Context, id string) (Task, error) {
-	return ResumeTaskOf(ctx, f.current(), id)
+func (f *followed) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return ResumeTaskOf(ctx, f.current(), started)
 }
+
+func (f *followed) taskResumerDeclared() bool { return IsTaskResumer(f.current()) }
 
 // Facts asks the tool in force. [FactsOf] reads presence through
 // factsDeclared and then calls Facts, each asking current, so a swap

@@ -1,15 +1,17 @@
 package agenttool
 
 // Tasks: a call that answers "started" and finishes later. This is the
-// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md); it is a sketch, and
+// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.2;
 // every name in it may change before the RFC leaves draft.
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -98,30 +100,54 @@ type TaskAnswerer interface {
 	Answer(ctx context.Context, key string, a Answer) error
 }
 
-// TaskResumer is an optional property of a tool whose tasks outlive the
-// process that started them, a remote server's: given the ID of a task
-// it handed back before, it returns a handle to it again. A harness
-// that keeps the IDs of tasks still running when a session stops calls
-// it on resume. A tool without it has tasks that end with the process,
-// and the harness records them as failed, lost.
+// TaskResumer is an optional property of a tool whose tasks can be
+// found again after the process that started them ended. On resuming a
+// session, a harness hands it the latest started [Background] record of
+// each task that has no ended one, and it returns a handle to the task
+// again: a remote server's task by its ID, local work by the Ref its
+// producer wrote ([SetTaskRef]). Work it cannot re-attach to, a process
+// whose output went with the process that read it, it may end, and it
+// then returns an error wrapping [ErrTaskLost] that says what it did,
+// which the harness writes as the ended record's reason. A tool that
+// does not resume, [IsTaskResumer] false, has tasks the harness records
+// as lost.
 type TaskResumer interface {
-	ResumeTask(ctx context.Context, id string) (Task, error)
+	ResumeTask(ctx context.Context, started Background) (Task, error)
 }
 
-// ResumeTaskOf finds the task id of t again, when t is a [TaskResumer];
-// otherwise, or when it finds none, it reports [ErrTaskLost].
-func ResumeTaskOf(ctx context.Context, t Tool, id string) (Task, error) {
+// taskResumerDeclared is implemented by the tools this package builds
+// and its wrappers, which are TaskResumers whether or not
+// [WithTaskResumer] was given, so that IsTaskResumer can tell.
+type taskResumerDeclared interface {
+	taskResumerDeclared() bool
+}
+
+// IsTaskResumer reports whether t finds its tasks again: a tool built
+// with [WithTaskResumer], a wrapper around one, or any other
+// [TaskResumer]. Its presence alone says nothing for a tool this
+// package built.
+func IsTaskResumer(t Tool) bool {
+	if d, ok := t.(taskResumerDeclared); ok {
+		return d.taskResumerDeclared()
+	}
+	_, ok := t.(TaskResumer)
+	return ok
+}
+
+// ResumeTaskOf finds the task started names again through t, when t
+// resumes tasks ([IsTaskResumer]); otherwise it reports [ErrTaskLost].
+func ResumeTaskOf(ctx context.Context, t Tool, started Background) (Task, error) {
 	r, ok := t.(TaskResumer)
-	if !ok {
+	if !ok || !IsTaskResumer(t) {
 		return nil, ErrTaskLost
 	}
-	return r.ResumeTask(ctx, id)
+	return r.ResumeTask(ctx, started)
 }
 
 // TaskFunc is the work a task runs. Its context is detached from the
 // call that started it: the call's cancellation does not reach it, its
-// values (the recorder, the call, the elicitor) do, and the task's
-// Cancel cancels it.
+// values (the recorder, the call, the elicitor, the inbox) do, and the
+// task's Cancel cancels it.
 type TaskFunc func(ctx context.Context) (Result, error)
 
 // Tasks is a harness's capability to take a call's work as a task. A
@@ -131,7 +157,12 @@ type TaskFunc func(ctx context.Context) (Result, error)
 // hand back a task to a harness that did not put one there, since that
 // harness would show the immediate result as the call's whole answer.
 type Tasks interface {
-	// Start runs fn as a task and returns its handle at once.
+	// Start runs fn as a task and returns its handle at once. It MUST
+	// write the task's started [Background] record, beside the call on
+	// ctx, before fn runs, so a session cut at any later point records
+	// that the call's work began as this task (RFC 0002, Replay and
+	// resume). It MUST give fn the values of ctx, detaching only its
+	// cancellation.
 	Start(ctx context.Context, fn TaskFunc) (Task, error)
 }
 
@@ -167,6 +198,91 @@ func RunAsTask(ctx context.Context, immediate Result, fn TaskFunc) (Result, erro
 	return immediate, nil
 }
 
+// RunAsTaskFunc is [RunAsTask] for a tool whose immediate result names
+// the task, or something the work learns as it starts: immediate is
+// called with the handle once the task is started. Without a [Tasks] on
+// ctx it runs fn in the call and immediate is not called.
+func RunAsTaskFunc(ctx context.Context, fn TaskFunc, immediate func(Task) Result) (Result, error) {
+	ts, ok := TasksFrom(ctx)
+	if !ok {
+		return fn(ctx)
+	}
+	t, err := ts.Start(ctx, fn)
+	if err != nil {
+		return Result{}, err
+	}
+	res := immediate(t)
+	res.Task = t
+	return res, nil
+}
+
+// SetTaskRef writes the started record of the task ctx runs under
+// again, carrying ref: what the producer needs to find its work again,
+// or end it, after the process that ran it ended (a process group, a
+// job id), opaque to everyone else. A reader takes the latest started
+// record. Outside a task it does nothing.
+func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
+	lt, ok := ctx.Value(localTaskKey{}).(*localTask)
+	if !ok {
+		return nil
+	}
+	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, Ref: ref})
+}
+
+// BackgroundKindTask is the Kind of the [Background] records of a task.
+const BackgroundKindTask = "task"
+
+// TaskOutput is an optional property of a [Task] whose owner keeps what
+// its work prints while it runs. since is a byte offset into the whole
+// output; Output returns what is still kept from there, and next, the
+// offset after the last byte so far. When the owner no longer keeps
+// since, text starts later, and next-len(text)-since bytes were dropped.
+// It never blocks: a reader that wants to wait waits on Done or a timer.
+// MCP has no channel for it: a remote task shows its message instead.
+type TaskOutput interface {
+	Output(ctx context.Context, since int64) (text []byte, next int64, err error)
+}
+
+// TaskWriter is where the work of a task writes its output, as
+// [SetTaskMessage] is where it says how it is going. Outside a task
+// whose owner keeps output it is io.Discard.
+func TaskWriter(ctx context.Context) io.Writer {
+	if b, ok := ctx.Value(outputKey{}).(*tail); ok {
+		return b
+	}
+	return io.Discard
+}
+
+type outputKey struct{}
+
+// tail keeps the last max bytes written, counting all of them.
+type tail struct {
+	mu    sync.Mutex
+	buf   []byte
+	total int64
+	max   int
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		t.buf = append(t.buf[:0:0], t.buf[over:]...)
+	}
+	t.total += int64(len(p))
+	return len(p), nil
+}
+
+func (t *tail) Output(_ context.Context, since int64) ([]byte, int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	start := t.total - int64(len(t.buf))
+	since = max(since, start)
+	since = min(since, t.total)
+	return append([]byte(nil), t.buf[since-start:]...), t.total, nil
+}
+
 // SetTaskMessage sets the message of the task ctx runs under, for work
 // to say how it is going. Outside a task it does nothing.
 func SetTaskMessage(ctx context.Context, msg string) {
@@ -190,6 +306,10 @@ type LocalTasks struct {
 	// call that started it, which is right for a harness running its own
 	// tools.
 	AskThroughTask bool
+	// KeepOutput is how many bytes of each task's output, what its work
+	// writes to [TaskWriter], are kept for [TaskOutput]. Zero keeps none,
+	// and the handles do not implement TaskOutput.
+	KeepOutput int
 
 	mu    sync.Mutex
 	tasks map[string]*localTask
@@ -202,13 +322,24 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	rec := context.WithoutCancel(ctx)
+	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now}); err != nil {
+		return nil, fmt.Errorf("agenttool: task %s: the started record: %w", id, err)
+	}
+	wctx, cancel := context.WithCancel(rec)
 	lt := &localTask{
 		id:      id,
 		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now, TTL: l.TTL},
 		cancel:  cancel,
 		done:    make(chan struct{}),
 		waiting: map[string]chan Answer{},
+		rec:     rec,
+	}
+	lt.handle = lt
+	if l.KeepOutput > 0 {
+		lt.out = &tail{max: l.KeepOutput}
+		lt.handle = &outputTask{lt}
+		wctx = context.WithValue(wctx, outputKey{}, lt.out)
 	}
 	wctx = context.WithValue(wctx, localTaskKey{}, lt)
 	if l.AskThroughTask {
@@ -221,7 +352,7 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 	l.tasks[id] = lt
 	l.mu.Unlock()
 	go lt.run(wctx, fn)
-	return lt, nil
+	return lt.handle, nil
 }
 
 // Get returns the task with id, which is how a server answers
@@ -233,7 +364,7 @@ func (l *LocalTasks) Get(id string) (Task, bool) {
 	if !ok {
 		return nil, false
 	}
-	return lt, true
+	return lt.handle, true
 }
 
 // Forget drops an ended task, so Get no longer finds it. A task still
@@ -260,6 +391,21 @@ type localTask struct {
 	done    chan struct{}
 	asked   int
 	waiting map[string]chan Answer
+	// rec carries the call and the recorder the records are written
+	// with, without cancellation.
+	rec context.Context
+	// out keeps the output under KeepOutput, and handle is what Start
+	// and Get return: the task, or the task with its output.
+	out    *tail
+	handle Task
+}
+
+// outputTask is a local task whose owner keeps its output.
+type outputTask struct{ *localTask }
+
+// Output implements [TaskOutput].
+func (t *outputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
+	return t.out.Output(ctx, since)
 }
 
 func taskID() (string, error) {
@@ -294,6 +440,12 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 		}
 		s.Questions = nil
 	})
+	st, _ := t.State(ctx)
+	reason := string(st.Status)
+	if st.Status == TaskFailed && st.Err != nil {
+		reason += ": " + st.Err.Error()
+	}
+	_ = WriteRecord(t.rec, Background{Phase: BackgroundEnded, Kind: BackgroundKindTask, ID: t.id, At: time.Now().UTC(), Reason: reason})
 	t.cancel()
 	close(t.done)
 }
@@ -380,3 +532,10 @@ func (t *localTask) Answer(_ context.Context, key string, a Answer) error {
 // a process that ended, or expired. A harness that resumes a session
 // records a task it cannot resume as failed with it.
 var ErrTaskLost = errors.New("agenttool: the task was lost")
+
+// ErrTaskDetached is the error of a remote task whose owner the harness
+// can no longer reach, the connection closed, while the task may still
+// run there. Its handle's Done is closed and its State is failed with
+// it; unlike [ErrTaskLost], the harness keeps the task's started record
+// open, so a resumed session finds it again ([TaskResumer]).
+var ErrTaskDetached = errors.New("agenttool: the task's owner is no longer reachable")

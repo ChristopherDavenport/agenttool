@@ -2,6 +2,7 @@ package agenttool
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -48,6 +49,13 @@ type Background struct {
 	// Reason says how the work ended, on an ended record: "exited 0",
 	// "stopped", "cancelled", "session closed". "" on a started one.
 	Reason string `json:"reason,omitempty"`
+	// Ref is what the producer needs to find the work again, or end it,
+	// after the process that ran it ended: a process group, a job id. It
+	// is opaque to everyone but the producer, which reads it back in
+	// [TaskResumer.ResumeTask]. Only a started record carries it; a
+	// producer that learns it after starting writes the started record
+	// again with it ([SetTaskRef]), and a reader takes the latest.
+	Ref json.RawMessage `json:"ref,omitempty"`
 }
 
 // RecordNS implements [Recordable].

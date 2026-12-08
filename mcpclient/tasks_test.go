@@ -159,7 +159,7 @@ func TestTasksResumeFromASecondConnection(t *testing.T) {
 	}
 
 	second := f.connect(t, WithTasks())
-	task, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, second), id)
+	task, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, second), agenttool.Background{ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,11 +170,11 @@ func TestTasksResumeFromASecondConnection(t *testing.T) {
 	if st := waitDone(t, task); st.Status != agenttool.TaskCompleted || st.Result.Output.Text != "slow is done" {
 		t.Fatalf("resumed %+v", st)
 	}
-	if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, second), "nope"); !errors.Is(err, agenttool.ErrTaskLost) {
+	if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, second), agenttool.Background{ID: "nope"}); !errors.Is(err, agenttool.ErrTaskLost) {
 		t.Fatalf("unknown id: %v", err)
 	}
 	plain := f.connect(t)
-	if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, plain), id); !errors.Is(err, agenttool.ErrTaskLost) {
+	if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, plain), agenttool.Background{ID: id}); !errors.Is(err, agenttool.ErrTaskLost) {
 		t.Fatalf("without WithTasks: %v", err)
 	}
 }

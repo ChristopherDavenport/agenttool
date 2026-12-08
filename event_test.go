@@ -143,3 +143,20 @@ func TestLocalEventsRefusesAnEventWithoutAnID(t *testing.T) {
 		t.Fatal("took an event with no id")
 	}
 }
+
+func TestLocalEventsReadsACursorItNeverIssuedAsAGap(t *testing.T) {
+	src := &agenttool.LocalEvents{}
+	emit(t, src, "before")
+	c := newCollect()
+	stop := watch(src, "999", c) // kept by a process that is gone
+	c.wait(t, 1)
+	emit(t, src, "after")
+	c.wait(t, 1)
+	_ = stop()
+	if len(c.gaps) != 1 {
+		t.Fatalf("gaps %v", c.gaps)
+	}
+	if ids := c.ids(); len(ids) != 1 || ids[0] != "after" {
+		t.Fatalf("got %v, want only what came after", ids)
+	}
+}

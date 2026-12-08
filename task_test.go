@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,5 +138,140 @@ func TestAQuestionThroughTheTaskIsInputRequired(t *testing.T) {
 	st = waitDone(t, task)
 	if st.Status != agenttool.TaskCompleted || st.Result.Output.Text != `on "main"` || len(st.Questions) != 0 {
 		t.Fatalf("state %+v", st)
+	}
+}
+
+// records is a recorder that keeps the Background records written.
+type records struct {
+	mu  sync.Mutex
+	got []agenttool.Background
+}
+
+func (r *records) fn(_ context.Context, rec *agenttool.Record) error {
+	if rec.NS != agenttool.BackgroundNS {
+		return nil
+	}
+	var b agenttool.Background
+	if err := json.Unmarshal(rec.Data, &b); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.got = append(r.got, b)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *records) list() []agenttool.Background {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]agenttool.Background(nil), r.got...)
+}
+
+func TestStartWritesTheStartedRecordBeforeTheWorkRuns(t *testing.T) {
+	rec := &records{}
+	ctx := agenttool.ContextWithRecorder(context.Background(), rec.fn)
+	seen := make(chan int, 1)
+	task, err := (&agenttool.LocalTasks{}).Start(ctx, func(ctx context.Context) (agenttool.Result, error) {
+		seen <- len(rec.list())
+		if err := agenttool.SetTaskRef(ctx, json.RawMessage(`{"pgid":42}`)); err != nil {
+			return agenttool.Result{}, err
+		}
+		return agenttool.Text("done"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := <-seen; n != 1 {
+		t.Fatalf("records before the work ran: %d, want the started one", n)
+	}
+	waitDone(t, task)
+	got := rec.list()
+	if len(got) != 3 {
+		t.Fatalf("records %+v", got)
+	}
+	for i, want := range []string{agenttool.BackgroundStarted, agenttool.BackgroundStarted, agenttool.BackgroundEnded} {
+		if got[i].Phase != want || got[i].ID != task.ID() || got[i].Kind != agenttool.BackgroundKindTask {
+			t.Fatalf("record %d: %+v", i, got[i])
+		}
+	}
+	if string(got[1].Ref) != `{"pgid":42}` || got[2].Reason != "completed" {
+		t.Fatalf("ref %s, reason %q", got[1].Ref, got[2].Reason)
+	}
+}
+
+func TestRunAsTaskFuncNamesTheTask(t *testing.T) {
+	ctx := agenttool.ContextWithTasks(context.Background(), &agenttool.LocalTasks{})
+	res, err := agenttool.RunAsTaskFunc(ctx, func(context.Context) (agenttool.Result, error) {
+		return agenttool.Text("done"), nil
+	}, func(task agenttool.Task) agenttool.Result {
+		return agenttool.Text("started " + task.ID())
+	})
+	if err != nil || res.Task == nil || res.Output.Text != "started "+res.Task.ID() {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+	waitDone(t, res.Task)
+}
+
+func TestKeepOutputReadsWhatTheWorkWrote(t *testing.T) {
+	release := make(chan struct{})
+	written := make(chan struct{})
+	tasks := &agenttool.LocalTasks{KeepOutput: 8}
+	task, _ := tasks.Start(context.Background(), func(ctx context.Context) (agenttool.Result, error) {
+		_, _ = io.WriteString(agenttool.TaskWriter(ctx), "line one\nline two\n")
+		close(written)
+		<-release
+		return agenttool.Text("done"), nil
+	})
+	<-written
+	out, ok := task.(agenttool.TaskOutput)
+	if !ok {
+		t.Fatal("no TaskOutput under KeepOutput")
+	}
+	text, next, err := out.Output(context.Background(), 0)
+	if err != nil || string(text) != "ine two\n" || next != 18 {
+		t.Fatalf("output %q next %d err %v", text, next, err)
+	}
+	if text, next, _ := out.Output(context.Background(), next); len(text) != 0 || next != 18 {
+		t.Fatalf("nothing new: %q %d", text, next)
+	}
+	if _, ok := task.(agenttool.TaskAnswerer); !ok {
+		t.Fatal("the output handle hides TaskAnswerer")
+	}
+	close(release)
+	waitDone(t, task)
+	plain, _ := (&agenttool.LocalTasks{}).Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+		return agenttool.Result{}, nil
+	})
+	if _, ok := plain.(agenttool.TaskOutput); ok {
+		t.Fatal("TaskOutput without KeepOutput")
+	}
+	waitDone(t, plain)
+}
+
+func TestIsTaskResumerReadsTheDeclaration(t *testing.T) {
+	wrap := func(tool agenttool.Tool) agenttool.Tool {
+		return agenttool.Wrap(tool, func(ctx context.Context, call agenttool.Call) (agenttool.Result, error) {
+			return tool.Execute(ctx, call)
+		})
+	}
+	plain := agenttool.New("p", "p", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil })
+	if agenttool.IsTaskResumer(plain) || agenttool.IsTaskResumer(wrap(plain)) {
+		t.Fatal("a tool built without WithTaskResumer resumes")
+	}
+	if _, err := agenttool.ResumeTaskOf(context.Background(), plain, agenttool.Background{ID: "x"}); !errors.Is(err, agenttool.ErrTaskLost) {
+		t.Fatalf("err %v", err)
+	}
+	var got agenttool.Background
+	resumer := agenttool.New("r", "r", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil },
+		agenttool.WithTaskResumer(func(_ context.Context, b agenttool.Background) (agenttool.Task, error) {
+			got = b
+			return nil, agenttool.ErrTaskLost
+		}))
+	if !agenttool.IsTaskResumer(resumer) || !agenttool.IsTaskResumer(wrap(resumer)) {
+		t.Fatal("a resumer does not say so")
+	}
+	_, _ = agenttool.ResumeTaskOf(context.Background(), wrap(resumer), agenttool.Background{ID: "t1", Ref: json.RawMessage(`1`)})
+	if got.ID != "t1" || string(got.Ref) != "1" {
+		t.Fatalf("resumer got %+v", got)
 	}
 }

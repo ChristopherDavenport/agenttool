@@ -763,7 +763,7 @@ type funcTool struct {
 	annotations Annotations
 	confined    func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay      func(ctx context.Context, args json.RawMessage) Replay
-	resume      func(ctx context.Context, id string) (Task, error)
+	resume      func(ctx context.Context, started Background) (Task, error)
 	facts       func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow        *Flow
 }
@@ -785,9 +785,11 @@ func (f *funcTool) Replay(ctx context.Context, args json.RawMessage) Replay {
 	return replayBy(f.replay, ctx, args)
 }
 
-func (f *funcTool) ResumeTask(ctx context.Context, id string) (Task, error) {
-	return resumeBy(f.resume, ctx, id)
+func (f *funcTool) ResumeTask(ctx context.Context, started Background) (Task, error) {
+	return resumeBy(f.resume, ctx, started)
 }
+
+func (f *funcTool) taskResumerDeclared() bool { return f.resume != nil }
 
 func (f *funcTool) Facts(ctx context.Context, args json.RawMessage) (Facts, error) {
 	return factsBy(f.facts, ctx, args)

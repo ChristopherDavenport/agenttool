@@ -150,10 +150,17 @@ func (l *LocalEvents) Watch(ctx context.Context, from string, sink EventSink) er
 	if from != "" {
 		n, err := strconv.Atoi(from)
 		if err != nil || n < 0 || n > l.seq {
+			// A cursor this source never issued, kept across a restart
+			// of the process that held it: what came before now is
+			// unknown, which is a gap, and the watch goes on from now.
 			l.mu.Unlock()
-			return errors.New("agenttool: not a cursor of this source: " + from)
+			if err := sink.Gap(ctx, strconv.Itoa(next-1)); err != nil {
+				return err
+			}
+			l.mu.Lock()
+		} else {
+			next = n + 1
 		}
-		next = n + 1
 	}
 	l.mu.Unlock()
 	for {
