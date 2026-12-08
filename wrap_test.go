@@ -220,6 +220,8 @@ func toolProperties(t *testing.T) map[string][]string {
 		"Tasks":        "a capability of the harness, found on the context",
 		"Task":         "a handle in a Result, not a property of a tool",
 		"TaskAnswerer": "a property of a Task",
+		"EventSink":    "a capability of the harness, found on the context",
+		"EventSource":  "a producer the harness watches, not a property of a tool",
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {
