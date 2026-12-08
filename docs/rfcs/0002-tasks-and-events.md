@@ -1,12 +1,13 @@
 # RFC 0002: Tasks and Events
 
-Status: draft 0.3
+Status: draft 0.4
 Author: Christopher Davenport
 Discussion: the pull request that adds this file. It extends RFC 0001,
 the tool contract; the Go module at the root is the reference binding.
 Draft 0.2 folds in the answers of a study that built on draft 0.1
 (agentstudies `round12/tasks-events`); draft 0.3, what came of building
-new tools on 0.2 through dax. See [Changes since 0.2](#changes-since-02).
+new tools on 0.2 through dax; draft 0.4, a review of the text and
+porting dax's background sub-agents. See [Changes since 0.3](#changes-since-03).
 
 ## Summary
 
@@ -93,14 +94,27 @@ under any harness.
   untrusted.
 - Durable storage of task state. `LocalTasks` and `LocalEvents` keep
   theirs in memory. A server that must keep tasks or cursors across its
-  own restarts brings its own store; what a harness keeps is in the
-  session record.
+  own restarts brings its own store. A harness keeps the records of
+  tasks in the session record, and its sources' cursors where it
+  chooses.
 - Choosing what to subscribe to. A harness's configuration decides which
   sources run. This RFC says how a source runs once chosen, and who may
   let it start runs.
 - Progress notifications. MCP forbids them on a task; a task says how it
   is going in its message. Output a task prints while it runs is the
   optional [`TaskOutput`](#output-while-it-runs).
+
+## Conventions
+
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read
+as in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in
+capitals. Text without them describes; the reference binding's behaviour
+is described, and a binding may do otherwise where no key word binds it.
+[Conformance](#conformance) gathers the requirements by party.
+
+This RFC amends RFC 0001 in three places, listed in [Amendments to RFC
+0001](#amendments-to-rfc-0001): a result may carry a task, the
+`Background` record, and the task-resumer property.
 
 ## Terminology
 
@@ -110,16 +124,25 @@ under any harness.
   `io.modelcontextprotocol/model-immediate-response`.
 - **Owner**: whoever runs a task's work: this process (`LocalTasks`), an
   MCP server, an A2A peer.
-- **Started record**: RFC 0001's `Background` record with phase
+- **Started record**: a [`Background` record](#the-records) with phase
   `started`, kind `task` and the task's id, beside the call that started
   it. The **ended record** has phase `ended` and a reason.
 - **Ref**: what a producer needs to find its work again, or end it, after
   the process that ran it ended; opaque to everyone else.
 - **Terminal**: completed, failed or cancelled.
 - **Late result**: a task's end, as the harness delivers it.
-- **Event**: one occurrence at a source (`EventOccurrence`).
-- **Source**: what produces events, under one subscription
-  (`EventSource`).
+- **Event**: one occurrence (`EventOccurrence`).
+- **Producer**: what an event comes from. There are two kinds:
+  - a **watched source**, which the harness runs because its
+    configuration names it (`EventSource`): an MCP server's event type
+    under a subscription, a clock, a file watcher. It has a cursor.
+  - an **emitting call**: a tool call, or the task it started, that
+    says what happened through the inbox on its context. It has no
+    cursor.
+- **Origin**: where an event came from, as the harness stamps it: the
+  watched source, or the tool, the call and the task that emitted it.
+- **Cause**: the call whose action caused an event, when the producer
+  knows it.
 - **Sink**: what takes events: the harness's **inbox**, or a relay
   (`EventSink`).
 - **Cursor**: a source's position after an event, opaque to everyone but
@@ -131,8 +154,8 @@ under any harness.
 
 | | Task | Event |
 | --- | --- | --- |
-| started by | a call | the harness's configuration, or a call that set up a watch |
-| names | the call that started it | its source |
+| started by | a call | a watched source the configuration names, or an emitting call |
+| names | the call that started it | its origin |
 | ends | once, in a terminal status | when stopped; a source has no end of its own |
 | carries | the call's result, or why there is none | a payload |
 | cancel, questions, output | yes | no |
@@ -195,6 +218,27 @@ from a cancel, and a resumed session does not mistake work the user
 stopped for work it should look for. MCP's `tasks/cancel` carries no
 reason; a remote owner's message is its own.
 
+### The records
+
+A task leaves two records in the session, beside the call that started
+it. They are what a client reads to show the call as still in motion,
+and what a resumed session reads to find the work again.
+
+- The **started record** has phase `started`, kind `task`, the task's
+  id, when it started, and, once the producer knows it, the `Ref`
+  ([Refs](#refs)). A producer that learns its ref after starting writes
+  the started record again; a reader takes the latest.
+- The **ended record** has phase `ended`, kind `task`, the task's id,
+  when it ended, and a reason: the terminal status, and after it what
+  ended it (`failed: <error>`, `cancelled: session closed`,
+  `cancelled: aborted`, `lost: <what was done>`).
+
+A client MUST show a call whose latest record is a started one as still
+in motion, and only an ended record ends it. The record is RFC 0001's
+`Background`, which this RFC gives the kind `task` and the member `Ref`;
+work of another kind (a process a tool left running without a task) may
+write it too.
+
 ### Starting a task
 
 A harness that takes tasks puts a `Tasks` on the call's context. Its
@@ -218,14 +262,14 @@ task: `immediate` is called with the handle once the task has started.
 - MUST give the work the values of the context it was given (the
   recorder, the call, the elicitor, the inbox, and whatever else the
   tool or a wrapper put there), and detach only its cancellation. The
-  call ending does not stop the work; `Cancel` does. A harness whose
-  `Start` runs the work on a context of its own, its run's, still
-  carries every value of the call's: copying back the ones it knows of
-  loses those it does not, a tool's inbox among them.
-- writes the ended record, with the terminal status as its reason, when
-  the work ends.
+  call ending does not stop the work; `Cancel` does. Copying back only
+  the values a harness knows of loses those it does not, a tool's inbox
+  among them.
+- MUST write the ended record when the work ends.
 
-`LocalTasks` does all three. Work says how it is going with
+`LocalTasks` does all three. A harness whose `Start` runs the work on
+a context of its own clears only its own values that are scoped to the
+call's batch, which it knows. Work says how it is going with
 `SetTaskMessage`, and names its ref with `SetTaskRef`.
 
 ### The handle
@@ -250,11 +294,15 @@ owner implements them on the handle itself: a wrapper that adds one
 hides the others, so an owner that keeps output says so with a field
 (`LocalTasks.KeepOutput`), not a wrapper.
 
-A remote handle whose owner can no longer be reached (its connection
-closed) while the task may still run closes `Done` with a failed state
-whose error is `ErrTaskDetached`. The harness then leaves the started
-record open, so a resumed session looks for the task again, rather than
-recording it lost.
+A handle can stop following its task before the task ends: a remote
+handle whose connection to the owner closed. `Done` is then closed, but
+the task is not over, and its status is not terminal. `State` reports
+the last status the handle saw, with an error wrapping
+`ErrTaskDetached`: the handle stopped, not the task. A terminal status
+never changes; a detached handle never reports one it did not see. The
+harness MUST leave such a task's started record open, write no ended
+record and deliver no late result, so a resumed session looks for the
+task again rather than recording it lost.
 
 ### Output while it runs
 
@@ -296,25 +344,30 @@ question names its call, so a front can say which background work asks.
 
 When a call returns a result with a task, the harness:
 
-1. gives the model the immediate result as the call's output, and
-   clears the handle from what it records;
-2. makes sure the started record is there: `Tasks.Start` wrote it for a
-   task it started; for a task a tool handed back from elsewhere, a
-   remote server's, the harness writes it on seeing the handle;
-3. waits on `Done`, reads `State`, writes the ended record, and delivers
+1. MUST give the model the immediate result as the call's output, and
+   MUST NOT record the handle;
+2. MUST make sure the started record is there: `Tasks.Start` wrote it
+   for a task it started; for a task a tool handed back from elsewhere,
+   a remote server's, the harness writes it on seeing the handle;
+3. MUST wait on `Done`, read `State`, write the ended record and deliver
    the late result: the whole result, its parts and not only its text,
    or the failure, or the cancellation, as an input that names the call
-   ([Part III](#part-iii-delivery));
-4. offers the model a way to wait for a task, cancel it, and read its
-   output, one set of tools for every producer, cancelling with the
+   ([Part III](#part-iii-delivery)); the one exception is a detached
+   handle, above;
+4. SHOULD offer the model a way to wait for a task, cancel it, and read
+   its output, one set of tools for every producer, cancelling with the
    reason that the model asked;
-5. on an abort of the run, leaves tasks running by default, since they
-   are the agent's own work and an abort stops the run, not what it set
-   in motion; a harness MAY offer to cancel them instead;
-6. on closing, cancels the tasks it owns, which end with its process,
-   with the reason that the session closed, and delivers no late result
-   for them, since no run will take it; it leaves the rest running, with
-   their started records open, for a resumed session to find.
+5. on an abort of the run by the user, SHOULD cancel the tasks that run
+   started, with the reason that it was aborted: a person who stops the
+   run means what it set going too. It delivers their ends to the next
+   run, and starts none for them, which would undo the abort. A harness
+   MAY keep them running instead where the user asked for that, and
+   then says so;
+6. on closing, MUST cancel the tasks it owns, which end with its
+   process, with the reason that the session closed, and deliver no late
+   result for them, since no run will take it; it leaves the rest
+   running, with their started records open, for a resumed session to
+   find.
 
 ### Replay and resume
 
@@ -413,25 +466,25 @@ the last cursor it took, and passes it as `from` to resume.
   `Gap` and goes on from what it does hold, or from now. A gap's cursor
   is the position after the last event lost. A reader that needs the
   lost events reads the state some other way, usually through a tool.
-- **A source's lifetime is the harness's.** It runs while its context
-  does. A source a call set up is stopped when that call's task is
-  cancelled.
+- **A watched source's lifetime is the harness's.** It runs while its
+  context does.
 
 ### Emitting from a tool
 
 A harness that takes events from tools puts its inbox on the call's
 context (`ContextWithEvents`). A tool finds it with `EventsFrom`, and
-says what happened through `Emit`. The harness binds the inbox to the
-tool and the call, so an event's source is the tool's and is not the
-tool's to claim. A tool without an inbox says nothing; that is not an
-error.
+says what happened through `Emit`. A tool without an inbox says
+nothing; that is not an error.
 
-An event emitted by a task's work, a watch's, names that task as well
-as its tool: the inbox reads the task from the context
-(`TaskIDFrom`), carried there by `Tasks.Start`. Two watches by one tool
-are then two sources: each is deduplicated, bounded and attributed
-apart, the model reads which watch an event is from, and cancelling one
-stops only its events.
+The harness MUST bind the inbox to the tool and the call, and stamp
+each event with that origin: an event's origin is the harness's to
+say, and not the tool's to claim. An event emitted by a task's work, a
+watch's, names that task as well: the inbox reads it from the context
+(`TaskIDFrom`), where `Tasks.Start` carries it. Two watches by one tool
+are then two emitting calls: each is deduplicated, bounded and
+attributed apart, the model reads which watch an event is from, and
+cancelling one stops only its events, since a task's events end with
+the task.
 
 `Emit` on a tool's inbox MUST return without waiting for the event to
 be delivered, and fails only for a malformed event (no id, no name). A
@@ -444,73 +497,104 @@ A tool that needs every event delivered emits into a `LocalEvents`,
 which never blocks and keeps a bounded record, and the harness watches
 that: the record is then the buffer, and its gap the only loss.
 
+### Tracing an event
+
+Every event a harness delivers MUST be traceable to where it came from:
+its origin, the watched source or the tool, call and task that emitted
+it, is recorded with it and shown to the model with it. An event whose
+origin the harness cannot say is not delivered.
+
+An event MAY also carry its **cause**, the call whose action caused it
+(`EventOccurrence.Cause`), when the producer knows it. A producer that
+sits behind the harness's own effects SHOULD set it: a file watcher fed
+by the workspace knows which call wrote the file, because the call is on
+the context the write was made under. The origin says who reported the
+event; the cause says whose action it reports.
+
 ### The harness's part
 
-For each source it runs, the harness:
+For each producer, the harness:
 
-1. keeps the last cursor it took, and resumes from it;
-2. deduplicates by event id within the source, a tool's events within
-   the call, or the task, that emitted them;
-3. delivers each event as outside input, framed as untrusted data and
-   named by its source and type, never as a call's result
+1. for a watched source, MUST keep the last cursor it took and resume
+   from it;
+2. MUST deduplicate by event id within the producer: a watched source,
+   or an emitting call or task;
+3. MUST deliver each event as outside input, framed as untrusted data
+   and named by its origin and type, never as a call's result
    ([Part III](#part-iii-delivery));
-4. bounds what waits for the agent, per source, counting what it has
-   handed over and the agent has not taken, not only what it holds:
-   when full it drops the oldest and says how many in the next delivery,
-   or, for a source that replays, refuses the event so the watch
-   resumes from the last cursor taken;
-5. holds an event that a tool caused while the agent handled an event
-   of the same source, and delivers it only with a run something else
-   starts: that is what stops a loop, where handling an event causes
-   the same event (a formatter run on a file change changes the file).
-   A rate limit only slows such a loop, and deduplication by content
-   both misses a loop whose output differs and drops a real event that
-   repeats one;
-6. tells the user of a gap.
+4. MUST bound what waits for the agent, per producer, counting what it
+   has handed over and the agent has not taken, not only what it holds:
+   when full it drops the oldest and says how many in the next
+   delivery, or, for a watched source that replays, refuses the event so
+   the watch resumes from the last cursor taken;
+5. SHOULD hold an event whose cause is a call the agent made while it
+   handled an event of the same producer, and deliver it only with a run
+   something else starts. That stops a loop, where handling an event
+   causes the same event (a formatter run on a file change changes the
+   file). The guard is only as good as the trace: an event whose cause
+   is unknown is not held, which is why producers behind the harness's
+   own effects set it. A rate limit only slows such a loop, and
+   deduplication by content both misses a loop whose output differs and
+   drops a real event that repeats one;
+6. MUST tell the user of a gap.
 
 ## Part III: Delivery
 
 Both kinds reach a session as input it did not ask for at that moment.
 
-**Provenance** (MUST). Neither a late result nor an event is recorded,
-or presented to the model, as the person's input. A late result names
-the call it belongs to; an event names its source. agentturn #244 and
-#289 were each a breach of this.
+**Provenance.** A harness MUST NOT record or present a late result or
+an event as the person's input. A late result MUST name the call it
+belongs to; an event MUST name its origin. agentturn #244 and #289 were
+each a breach of this.
 
-**Timing** (SHOULD).
+**Trust.** A late result carries what the work produced: text a program
+printed, a page a sub-agent read. A harness MUST frame it as data, as it
+frames an event's payload, and label it with the trust the call's output
+would have had (RFC 0001, flow), and never with less than the immediate
+result's. A late result is not more trusted for arriving later.
 
-- A late result is the agent's own work. It joins a run in flight
-  before that run's next model call, as a steer would, and starts a run
+**Timing.**
+
+- A late result is the agent's own work. It SHOULD join a run in flight
+  before that run's next model call, as a steer would, and start a run
   when the agent is idle.
-- An event is outside input. It does not steer a run: it waits as a
+- An event is outside input. It SHOULD NOT steer a run: it waits as a
   follow-up, taken when the run would otherwise end.
 
 A harness MAY differ, a daemon that batches its inputs for one, where it
 has reason to; the provenance rule holds whatever the timing.
 
-**Who may start runs** (MUST). Only the user's own configuration may let
-an event source start runs, and no emitter can ask for it: not a tool
-for its inbox, and not a project's MCP server for its events. This is
-RFC 0001's rule for questions in another place: what a tool may do to
-the session is what the harness put on its context. Every other source
-feeds a run in flight or waits, within its bound, for the next run, and
-is handed to that run's first turn. A late result always may start a
-run: its call started it.
+**Who may start runs.** An event MAY start a run only when one of these
+consented to it:
 
-**The record.** A late result is recorded as an input item that names
-its call, never as a second output of the call, whose output stays the
-immediate result.
+- the user's own configuration, for a watched source it names; or
+- the approval of the call that emitted it: an event from a task whose
+  call the user, or a policy rule of the user's, allowed. A watch the
+  user let run ("tell me each time a review comment lands") is consent
+  to be told.
 
-- The item's source is the call's callee trigger: kind `callee`, ref the
-  call's id, and the task's id beside it.
-- A remote task's call also has a `peer` link, written when the task was
-  learned, naming the owner and the task; the item names that link with
-  `from_link` (agentsession format 0.14).
-- A local task has no link, since its work keeps no record of its own;
-  the callee trigger alone ties the item to its call.
-- A harness writes a delivery to the record before it returns, so a
-  delivery made while the session waits, on an approval for one, is not
-  lost if the process ends there.
+No producer can grant itself the right: not a tool for its inbox, not a
+project's MCP server for its events, and not a call the harness ran
+without an approval that covered it. This is RFC 0001's rule for
+questions in another place: what a tool may do to the session is what
+the harness put on its context. Every other event MUST feed a run in
+flight or wait, within its bound, for the next run, and is handed to
+that run's first turn. A late result MAY always start a run: its call
+started it.
+
+**The record.** A harness MUST record a late result as an input that
+names its call and its task, and MUST NOT record it as a second output
+of the call, whose output stays the immediate result. It MUST record
+the delivery before it returns, so a delivery made while the session
+waits, on an approval for one, is not lost if the process ends there.
+An event is recorded with its origin, and its cause when it has one.
+
+How a session format encodes these is the format's. In agentsession's
+(informative): the input's source is the call's callee trigger, kind
+`callee`, ref the call's id, the task's id beside it; a remote task's
+call also has a `peer` link naming the owner and the task, which the
+input names with `from_link` (format 0.14); a local task has none, and
+the trigger alone ties the input to its call.
 
 ## Part IV: Bindings
 
@@ -529,8 +613,8 @@ immediate result.
 | finding a task again | `TaskResumer` (`ResumeTask(ctx, started Background)`), `IsTaskResumer`, `ResumeTaskOf`, `WithTaskResumer`; `Wrap` and `Follow` forward it |
 | in-process task owner | `LocalTasks` (`Start`, `Get`, `Forget`, `AskThroughTask`, `KeepOutput`, `TTL`) |
 | lost, unreachable | `ErrTaskLost`, `ErrTaskDetached` |
-| an event | `EventOccurrence` |
-| a source, a sink | `EventSource`, `EventSink` |
+| an event, its cause | `EventOccurrence` (`Cause`) |
+| a watched source, a sink | `EventSource`, `EventSink` |
 | the harness's inbox | `EventSink` on the context: `ContextWithEvents`, `EventsFrom` |
 | in-process source and sink | `LocalEvents` (`Keep`) |
 
@@ -625,6 +709,42 @@ task, with the A2A task's id, rather than running the follow in a
 started record and its late result's trigger all name, and its `Cancel`
 sends the peer's cancel.
 
+## Conformance
+
+**A tool** that hands back tasks MUST do so only under a `Tasks` on its
+context, and MUST give the immediate result the model can act on. One
+that resumes tasks declares it (`IsTaskResumer`). One that emits events
+MUST emit only through the inbox on its context.
+
+**A task owner** (`Tasks.Start`, `LocalTasks`, a binding's handle) MUST
+write the started record before the work runs and the ended record when
+it ends, MUST give the work the call's context values, MUST NOT report
+a terminal status it did not see, and MUST keep a terminal status once
+reported.
+
+**A harness** that takes tasks MUST meet Part I's "The harness's part"
+and "Replay and resume", and Part III. One that takes events MUST meet
+Part II's "Tracing an event" and "The harness's part", and Part III.
+
+**A binding** MUST map the statuses and the completed-versus-failed
+rule without reinterpreting them. The MCP binding's test is the official
+MCP conformance suite's `tasks-*` scenarios for the protocol revision it
+speaks.
+
+## Amendments to RFC 0001
+
+- **A result may carry a task.** RFC 0001's [result](0001-tool-contract.md#a-result)
+  gains a task: the handle of work the call started that goes on after
+  it, under the consent of [Starting a task](#starting-a-task). The
+  result's output is then the immediate result. A binding carries it in
+  a member of its own and never in details, which may be recorded.
+- **The `Background` record.** RFC 0001's records gain the record of
+  work a call started that goes on after it returns, with the phases,
+  kinds and members of [The records](#the-records).
+- **The task-resumer property.** RFC 0001's properties gain
+  `TaskResumer`, whether a tool finds its tasks again from their started
+  records; a wrapper forwards it, as it forwards every property.
+
 ## Prior art
 
 - MCP Tasks, SEP-2663, and its TypeScript requester package
@@ -636,7 +756,7 @@ sends the peer's cancel.
 - A2A's Task, the same lifecycle between agents.
 - dax's background processes and sub-agents, its `eventHub`,
   `Env.Deliver`, agentturn's `WithDetach` options and `Deliver`, and
-  RFC 0001's `Background` record, which this generalises.
+  agenttool's `Background` record, which this generalises.
 - agentstudies round 12, `tasks-events`, which built on draft 0.1:
   agentturn consuming tasks, `tools/agent`'s detach as a task, dax's
   background processes reaped on resume after a SIGKILL, an inbox fed
@@ -655,9 +775,11 @@ sends the peer's cancel.
 - **Work that leaves its group.** A process that leaves its process
   group (`setsid`, `nohup`) is not named by its ref and not reaped.
   Resume on another host, or after a reboot, is untested.
-- **Attribution through a shell.** The loop guard needs to know what the
-  agent's own tools caused; a change made by a command the shell ran is
-  not attributed.
+- **Causes through a shell.** A file a command run by the shell writes
+  is written by that call, but a watcher outside the workspace's own
+  writes (inotify on the directory) cannot tell which call it was. The
+  workspace could stamp what it runs; until it does, such an event's
+  cause is unknown and the loop guard does not hold it.
 - **The remote crash window.** A remote task's started record is written
   when the handle comes back; a crash between the server creating it and
   the client recording it leaves a call with no output and no record,
@@ -670,6 +792,33 @@ sends the peer's cancel.
   MCP's emit buffer also bounds by age.
 - **The client scenarios.** The client half has not been run against
   the conformance suite's client scenarios.
+
+## Changes since 0.3
+
+From a review of the text, and from porting dax's background sub-agents
+onto 0.3 (agentstudies `round12/tasks-events/notes-adopt-a.md`):
+
+- Conventions: BCP 14 key words; a Conformance section gathers the
+  requirements by party; "The harness's part" lists say MUST and SHOULD.
+- Amendments to RFC 0001 are stated: a result may carry a task, the
+  `Background` record (defined here, in The records), the task-resumer
+  property.
+- A detached handle closes `Done` but keeps the last, non-terminal,
+  status it saw, so a terminal status still never changes; the harness
+  writes no ended record and delivers nothing for it.
+- Two producers of events are named apart, watched sources and emitting
+  calls, and the harness's rules say which applies to which.
+- Every delivered event MUST be traceable to its origin, which the
+  harness stamps; an event MAY carry its cause
+  (`EventOccurrence.Cause`), and the loop guard keys on it.
+- An abort SHOULD cancel the tasks the run started (as dax does); a
+  harness MAY keep them where the user asked.
+- An event from a task whose call was approved MAY start runs: the
+  approval is the consent. No producer grants itself the right.
+- A late result MUST be framed as data and labelled with the trust its
+  call's output would have had: the port lost dax's framing.
+- Part III's record says what is recorded; agentsession's encoding is
+  informative.
 
 ## Changes since 0.2
 

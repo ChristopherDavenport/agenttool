@@ -452,7 +452,11 @@ func (t *remoteTask) end(err error) {
 	if t.ended {
 		return
 	}
-	t.last.Status = agenttool.TaskFailed
+	if !errors.Is(err, agenttool.ErrTaskDetached) {
+		// Lost: the owner no longer has it. Detached keeps the last
+		// status seen: the handle stopped, not the task.
+		t.last.Status = agenttool.TaskFailed
+	}
 	t.last.Err = err
 	t.last.Message = err.Error()
 	t.ended = true

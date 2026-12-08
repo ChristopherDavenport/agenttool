@@ -1,7 +1,7 @@
 package agenttool
 
 // Tasks: a call that answers "started" and finishes later. This is the
-// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.3;
+// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.4;
 // every name in it may change before the RFC leaves draft.
 
 import (
@@ -61,7 +61,10 @@ type TaskState struct {
 	TTL time.Duration
 	// Result is the call's result, on a completed task only.
 	Result *Result
-	// Err is why the task failed, on a failed task only.
+	// Err is why the task failed, on a failed task. On a handle that
+	// stopped following its task before the task ended, Err wraps
+	// [ErrTaskDetached] and Status is the last status the handle saw,
+	// which is not terminal: the task may go on at its owner.
 	Err error
 	// Questions are what the task waits on, keyed by an id unique over
 	// the task's life, on a task whose status is input required only.
@@ -84,7 +87,8 @@ type Task interface {
 	// State reads the task now. An error is failing to read it, not the
 	// task failing, which is a state.
 	State(ctx context.Context) (TaskState, error)
-	// Done is closed once the task's status is terminal.
+	// Done is closed once the task's status is terminal, or once the
+	// handle can no longer follow it ([ErrTaskDetached]).
 	Done() <-chan struct{}
 	// Cancel asks the task to stop. It is cooperative, as MCP's is: it
 	// returns once the request is taken, the task may still end in
@@ -578,9 +582,10 @@ func (t *localTask) Answer(_ context.Context, key string, a Answer) error {
 // records a task it cannot resume as failed with it.
 var ErrTaskLost = errors.New("agenttool: the task was lost")
 
-// ErrTaskDetached is the error of a remote task whose owner the harness
-// can no longer reach, the connection closed, while the task may still
-// run there. Its handle's Done is closed and its State is failed with
-// it; unlike [ErrTaskLost], the harness keeps the task's started record
-// open, so a resumed session finds it again ([TaskResumer]).
+// ErrTaskDetached is the error of a handle that can no longer follow
+// its task, its owner's connection closed, while the task may still run
+// there. Its Done is closed, but its State keeps the last status it saw,
+// which is not terminal, with this as Err: the handle stopped, not the
+// task. Unlike [ErrTaskLost], the harness keeps the task's started
+// record open, so a resumed session finds it again ([TaskResumer]).
 var ErrTaskDetached = errors.New("agenttool: the task's owner is no longer reachable")

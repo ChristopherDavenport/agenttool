@@ -34,6 +34,13 @@ type EventOccurrence struct {
 	// keeps and gives back to [EventSource.Watch] to resume after it.
 	// Empty for a source that does not replay.
 	Cursor string
+	// Cause is the ID of the call whose action caused the event, when
+	// the producer knows it: a file watcher fed by the workspace knows
+	// which call wrote the file. Empty is unknown, not "nobody". The
+	// harness's loop guard keys on it (RFC 0002, Part II). Where the
+	// event came from, its source and the call or task that emitted it,
+	// is the harness's to stamp, and not a field an emitter sets.
+	Cause string
 }
 
 // EventSink takes events: the harness's inbox, and anything a source

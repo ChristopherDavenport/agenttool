@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Added (draft, RFC 0002 draft 0.3): tasks, a call whose work goes on
+- Added (draft, RFC 0002 draft 0.4): tasks, a call whose work goes on
   after it returns. `Task` is the handle a harness waits on, reads,
   cancels and answers; a tool hands one back in `Result.Task` through
   `RunAsTask` or `RunAsTaskFunc`, only when the harness put a `Tasks` on
@@ -27,7 +27,8 @@ versions may break the API.
   order to an `EventSink` from a cursor, and says when it no longer
   reaches back, or never issued the cursor (`Gap`). A tool emits through
   the harness's inbox on its context (`ContextWithEvents`, `EventsFrom`).
-  `LocalEvents` is an in-process source and sink with replay. The fields
+  `LocalEvents` is an in-process source and sink with replay. An event
+  may name the call that caused it (`EventOccurrence.Cause`). The fields
   are MCP Events' (SEP-3415).
 - Added (draft): mcpclient `WithTasks`, the client half of MCP Tasks: a
   task reply becomes a `Result` with a remote `Task`, `TaskHeaders` sets

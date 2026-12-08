@@ -152,9 +152,9 @@ func TestTasksResumeFromASecondConnection(t *testing.T) {
 	}
 	id := res.Task.ID()
 	_ = first.Close()
-	// The first remote's handle ends, not as the task's end: it is no
-	// longer watched.
-	if st := waitDone(t, res.Task); st.Status != agenttool.TaskFailed || !errors.Is(st.Err, ErrClosed) {
+	// The first remote's handle stops following the task, which is not
+	// the task's end: it keeps the last status it saw, detached.
+	if st := waitDone(t, res.Task); st.Status.Terminal() || !errors.Is(st.Err, agenttool.ErrTaskDetached) || !errors.Is(st.Err, ErrClosed) {
 		t.Fatalf("closed remote's handle %+v", st)
 	}
 
