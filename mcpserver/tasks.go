@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -261,6 +262,11 @@ func (ts *TaskServer) forget(id string) {
 
 func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		if strings.HasPrefix(method, "tasks/") {
+			if err := checkTaskHeader(method, req); err != nil {
+				return nil, err
+			}
+		}
 		ctr, isCall := req.(*sdk.CallToolRequest)
 		var slot *taskSlot
 		if isCall && method == "tools/call" && declaresTasks(ctr.ClientCapabilities()) {
@@ -423,7 +429,60 @@ func (ts *TaskServer) question(id, key string, q agenttool.Elicitation) (questio
 // ---- the methods ----
 
 func missingTasksCapability(method string) error {
-	return &jsonrpc.Error{Code: TasksCodeMissingCapability, Message: fmt.Sprintf("%s: the client did not declare %s", method, TasksExtension)}
+	return MissingTasksCapability(fmt.Sprintf("%s: the client did not declare %s", method, TasksExtension))
+}
+
+// requiredTasksData is the data of a -32021 error, which the schema
+// requires: the capabilities the client lacks.
+var requiredTasksData = json.RawMessage(`{"requiredCapabilities":{"extensions":{"` + TasksExtension + `":{}}}}`)
+
+// MissingTasksCapability is the -32021 error ([TasksCodeMissingCapability])
+// with msg, carrying the data the schema requires: the tasks extension
+// as the capability the client did not declare. A server returns it for
+// a tool that must run as a task, called by a client that takes none.
+func MissingTasksCapability(msg string) error {
+	return &jsonrpc.Error{Code: TasksCodeMissingCapability, Message: msg, Data: requiredTasksData}
+}
+
+// checkTaskHeader refuses a tasks request whose Mcp-Name header is not
+// its taskId, which the extension requires over Streamable HTTP from
+// 2026-07-28, with -32020 as events requests are refused.
+func checkTaskHeader(method string, req sdk.Request) error {
+	var h http.Header
+	var id string
+	switch r := req.(type) {
+	case *sdk.ServerRequest[*taskParams]:
+		if r.Extra != nil {
+			h = r.Extra.Header
+		}
+		if r.Params != nil {
+			id = r.Params.TaskID
+		}
+	case *sdk.ServerRequest[*updateTaskParams]:
+		if r.Extra != nil {
+			h = r.Extra.Header
+		}
+		if r.Params != nil {
+			id = r.Params.TaskID
+		}
+	default:
+		return nil
+	}
+	if h == nil || h.Get(protocolHeader) < headersFrom || id == "" {
+		return nil
+	}
+	got := h.Get(nameHeader)
+	if got == "" {
+		return (&mismatch{header: nameHeader, body: id, why: method + ": the Mcp-Name header is missing"}).err().wire()
+	}
+	dec, ok := decodeHeaderValue(got)
+	if !ok {
+		dec = got
+	}
+	if dec != id {
+		return (&mismatch{header: nameHeader, body: id, why: fmt.Sprintf("%s: Mcp-Name %q, params taskId %q", method, dec, id)}).err().wire()
+	}
+	return nil
 }
 
 func unknownTask(id string) error {

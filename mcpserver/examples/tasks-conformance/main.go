@@ -50,7 +50,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -204,7 +203,7 @@ func requiredTasks(names ...string) sdk.Middleware {
 					_, declared = caps.Extensions[mcpserver.TasksExtension]
 				}
 				if !declared {
-					return nil, &jsonrpc.Error{Code: mcpserver.TasksCodeMissingCapability, Message: fmt.Sprintf("tool %q needs the %s extension", r.Params.Name, mcpserver.TasksExtension)}
+					return nil, mcpserver.MissingTasksCapability(fmt.Sprintf("tool %q needs the %s extension", r.Params.Name, mcpserver.TasksExtension))
 				}
 			}
 			return next(ctx, method, req)
