@@ -1,11 +1,12 @@
 # RFC 0002: Tasks and Events
 
-Status: draft 0.2
+Status: draft 0.3
 Author: Christopher Davenport
 Discussion: the pull request that adds this file. It extends RFC 0001,
 the tool contract; the Go module at the root is the reference binding.
 Draft 0.2 folds in the answers of a study that built on draft 0.1
-(agentstudies `round12/tasks-events`); see [Changes since 0.1](#changes-since-01).
+(agentstudies `round12/tasks-events`); draft 0.3, what came of building
+new tools on 0.2 through dax. See [Changes since 0.2](#changes-since-02).
 
 ## Summary
 
@@ -185,6 +186,15 @@ its owner failed.
 A terminal status never changes. Cancel is cooperative: the task may
 still complete or fail if the work ended first.
 
+**Why it was cancelled.** A cancelled task's message says who ended it:
+the model, the user, or the session closing. A harness cancels with a
+reason on the context (`ContextWithCancelReason`); an owner that keeps
+it puts it in the message and in the ended record's reason
+(`cancelled: session closed`), so a reader of the record tells a close
+from a cancel, and a resumed session does not mistake work the user
+stopped for work it should look for. MCP's `tasks/cancel` carries no
+reason; a remote owner's message is its own.
+
 ### Starting a task
 
 A harness that takes tasks puts a `Tasks` on the call's context. Its
@@ -206,8 +216,12 @@ task: `immediate` is called with the handle once the task has started.
   began its task then records that it did ([Replay and
   resume](#replay-and-resume)).
 - MUST give the work the values of the context it was given (the
-  recorder, the call, the elicitor, the inbox), and detach only its
-  cancellation. The call ending does not stop the work; `Cancel` does.
+  recorder, the call, the elicitor, the inbox, and whatever else the
+  tool or a wrapper put there), and detach only its cancellation. The
+  call ending does not stop the work; `Cancel` does. A harness whose
+  `Start` runs the work on a context of its own, its run's, still
+  carries every value of the call's: copying back the ones it knows of
+  loses those it does not, a tool's inbox among them.
 - writes the ended record, with the terminal status as its reason, when
   the work ends.
 
@@ -292,13 +306,15 @@ When a call returns a result with a task, the harness:
    or the failure, or the cancellation, as an input that names the call
    ([Part III](#part-iii-delivery));
 4. offers the model a way to wait for a task, cancel it, and read its
-   output;
+   output, one set of tools for every producer, cancelling with the
+   reason that the model asked;
 5. on an abort of the run, leaves tasks running by default, since they
    are the agent's own work and an abort stops the run, not what it set
    in motion; a harness MAY offer to cancel them instead;
 6. on closing, cancels the tasks it owns, which end with its process,
-   and leaves the rest running, with their started records open, for a
-   resumed session to find.
+   with the reason that the session closed, and delivers no late result
+   for them, since no run will take it; it leaves the rest running, with
+   their started records open, for a resumed session to find.
 
 ### Replay and resume
 
@@ -406,8 +422,16 @@ the last cursor it took, and passes it as `from` to resume.
 A harness that takes events from tools puts its inbox on the call's
 context (`ContextWithEvents`). A tool finds it with `EventsFrom`, and
 says what happened through `Emit`. The harness binds the inbox to the
-tool, so an event's source is the tool's and is not the tool's to claim.
-A tool without an inbox says nothing; that is not an error.
+tool and the call, so an event's source is the tool's and is not the
+tool's to claim. A tool without an inbox says nothing; that is not an
+error.
+
+An event emitted by a task's work, a watch's, names that task as well
+as its tool: the inbox reads the task from the context
+(`TaskIDFrom`), carried there by `Tasks.Start`. Two watches by one tool
+are then two sources: each is deduplicated, bounded and attributed
+apart, the model reads which watch an event is from, and cancelling one
+stops only its events.
 
 `Emit` on a tool's inbox MUST return without waiting for the event to
 be delivered, and fails only for a malformed event (no id, no name). A
@@ -425,7 +449,8 @@ that: the record is then the buffer, and its gap the only loss.
 For each source it runs, the harness:
 
 1. keeps the last cursor it took, and resumes from it;
-2. deduplicates by event id within the source;
+2. deduplicates by event id within the source, a tool's events within
+   the call, or the task, that emitted them;
 3. delivers each event as outside input, framed as untrusted data and
    named by its source and type, never as a call's result
    ([Part III](#part-iii-delivery));
@@ -498,6 +523,8 @@ immediate result.
 | harness consent to tasks | `Tasks` on the context: `ContextWithTasks`, `TasksFrom` |
 | a tool becoming a task | `RunAsTask`, `RunAsTaskFunc`; `Result.Task` |
 | work's message, ref, output | `SetTaskMessage`, `SetTaskRef`, `TaskWriter` |
+| the task the work runs under | `TaskIDFrom` |
+| why a task was cancelled | `ContextWithCancelReason` |
 | the records | `Background` (`Ref` on a started record), `BackgroundKindTask` |
 | finding a task again | `TaskResumer` (`ResumeTask(ctx, started Background)`), `IsTaskResumer`, `ResumeTaskOf`, `WithTaskResumer`; `Wrap` and `Follow` forward it |
 | in-process task owner | `LocalTasks` (`Start`, `Get`, `Forget`, `AskThroughTask`, `KeepOutput`, `TTL`) |
@@ -643,6 +670,24 @@ sends the peer's cancel.
   MCP's emit buffer also bounds by age.
 - **The client scenarios.** The client half has not been run against
   the conformance suite's client scenarios.
+
+## Changes since 0.2
+
+From building two tools of shapes a call cannot take, a build that
+decides for itself whether to be a task and a watch that is a task
+emitting events, and running them through dax with no dax import but
+its workspace (agentstudies `round12/tasks-events/notes-adopt-b.md`):
+
+- `Tasks.Start` carries every value of the call's context even when it
+  runs the work on a context of its own: a harness that copied back the
+  values it knew lost a tool's inbox.
+- A cancel says why (`ContextWithCancelReason`): a session closing is
+  recorded as `cancelled: session closed`, not as a cancel. On closing,
+  a harness delivers no late result for the tasks it cancels.
+- An event a task's work emits names the task (`TaskIDFrom`), so two
+  watches of one tool are deduplicated, bounded and attributed apart.
+- The harness's tools to wait, cancel and read output serve every
+  producer, and cancel with the model's reason.
 
 ## Changes since 0.1
 

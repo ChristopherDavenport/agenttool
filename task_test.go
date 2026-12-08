@@ -275,3 +275,26 @@ func TestIsTaskResumerReadsTheDeclaration(t *testing.T) {
 		t.Fatalf("resumer got %+v", got)
 	}
 }
+
+func TestACancelSaysWhy(t *testing.T) {
+	rec := &records{}
+	ctx := agenttool.ContextWithRecorder(context.Background(), rec.fn)
+	var inTask string
+	task, _ := (&agenttool.LocalTasks{}).Start(ctx, func(ctx context.Context) (agenttool.Result, error) {
+		inTask, _ = agenttool.TaskIDFrom(ctx)
+		<-ctx.Done()
+		return agenttool.Result{}, ctx.Err()
+	})
+	_ = task.Cancel(agenttool.ContextWithCancelReason(context.Background(), "session closed"))
+	st := waitDone(t, task)
+	if st.Status != agenttool.TaskCancelled || st.Message != "session closed" || inTask != task.ID() {
+		t.Fatalf("state %+v, task id in the work %q", st, inTask)
+	}
+	got := rec.list()
+	if end := got[len(got)-1]; end.Reason != "cancelled: session closed" {
+		t.Fatalf("ended record %+v", end)
+	}
+	if _, ok := agenttool.TaskIDFrom(context.Background()); ok {
+		t.Fatal("a task id outside a task")
+	}
+}

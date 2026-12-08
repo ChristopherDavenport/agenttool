@@ -1,7 +1,7 @@
 package agenttool
 
 // Tasks: a call that answers "started" and finishes later. This is the
-// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.2;
+// draft API of RFC 0002 (docs/rfcs/0002-tasks-and-events.md), draft 0.3;
 // every name in it may change before the RFC leaves draft.
 
 import (
@@ -391,6 +391,9 @@ type localTask struct {
 	done    chan struct{}
 	asked   int
 	waiting map[string]chan Answer
+	// why is the reason the task was cancelled, from the first Cancel
+	// that gave one.
+	why string
 	// rec carries the call and the recorder the records are written
 	// with, without cancellation.
 	rec context.Context
@@ -426,12 +429,16 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 		res, err = fn(ctx)
 		return res, err, nil
 	}()
+	t.mu.Lock()
+	why := t.why
+	t.mu.Unlock()
 	t.update(func(s *TaskState) {
 		switch {
 		case panicked != nil:
 			s.Status, s.Err, s.Message = TaskFailed, panicked, panicked.Error()
 		case ctx.Err() != nil:
 			s.Status = TaskCancelled
+			s.Message = why
 		case err != nil:
 			r := ErrorResult(err)
 			s.Status, s.Result = TaskCompleted, &r
@@ -442,8 +449,11 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 	})
 	st, _ := t.State(ctx)
 	reason := string(st.Status)
-	if st.Status == TaskFailed && st.Err != nil {
+	switch {
+	case st.Status == TaskFailed && st.Err != nil:
 		reason += ": " + st.Err.Error()
+	case st.Status == TaskCancelled && st.Message != "":
+		reason += ": " + st.Message
 	}
 	_ = WriteRecord(t.rec, Background{Phase: BackgroundEnded, Kind: BackgroundKindTask, ID: t.id, At: time.Now().UTC(), Reason: reason})
 	t.cancel()
@@ -478,9 +488,44 @@ func (t *localTask) State(context.Context) (TaskState, error) {
 
 func (t *localTask) Done() <-chan struct{} { return t.done }
 
-func (t *localTask) Cancel(context.Context) error {
+func (t *localTask) Cancel(ctx context.Context) error {
+	if why, ok := cancelReasonFrom(ctx); ok {
+		t.mu.Lock()
+		if t.why == "" {
+			t.why = why
+		}
+		t.mu.Unlock()
+	}
 	t.cancel()
 	return nil
+}
+
+type cancelReasonKey struct{}
+
+// ContextWithCancelReason returns ctx carrying why a task is being
+// cancelled, for a [Task.Cancel] made with it: "session closed", "by the
+// model", "by the user". An owner that keeps it, [LocalTasks], says it
+// in the cancelled state's message and the ended record's reason, so a
+// reader tells a close from a cancel. MCP's tasks/cancel carries none;
+// a remote owner says what it says.
+func ContextWithCancelReason(ctx context.Context, why string) context.Context {
+	return context.WithValue(ctx, cancelReasonKey{}, why)
+}
+
+func cancelReasonFrom(ctx context.Context) (string, bool) {
+	why, ok := ctx.Value(cancelReasonKey{}).(string)
+	return why, ok && why != ""
+}
+
+// TaskIDFrom returns the ID of the task ctx runs under, and false outside
+// one. An inbox reads it to name the task an event came from, and to
+// bound each task's events apart from its tool's others.
+func TaskIDFrom(ctx context.Context) (string, bool) {
+	lt, ok := ctx.Value(localTaskKey{}).(*localTask)
+	if !ok {
+		return "", false
+	}
+	return lt.id, true
 }
 
 // ask is the elicitor of work under AskThroughTask: the question goes

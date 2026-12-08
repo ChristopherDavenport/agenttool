@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Added (draft, RFC 0002 draft 0.2): tasks, a call whose work goes on
+- Added (draft, RFC 0002 draft 0.3): tasks, a call whose work goes on
   after it returns. `Task` is the handle a harness waits on, reads,
   cancels and answers; a tool hands one back in `Result.Task` through
   `RunAsTask` or `RunAsTaskFunc`, only when the harness put a `Tasks` on
@@ -19,7 +19,8 @@ versions may break the API.
   it again with `SetTaskRef` (`Background.Ref`). `TaskResumer`, a tool
   property declared with `WithTaskResumer` and read with
   `IsTaskResumer` and `ResumeTaskOf`, finds a task again from its
-  started record. The statuses and rules are MCP's Tasks extension
+  started record. `TaskIDFrom` names the task work runs under, and
+  `ContextWithCancelReason` says why a task was cancelled. The statuses and rules are MCP's Tasks extension
   (2026-07-28).
 - Added (draft, RFC 0002): events, things that happen with no call
   waiting. `EventOccurrence` is one; an `EventSource` delivers them in
