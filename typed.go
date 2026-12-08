@@ -29,6 +29,7 @@ type options struct {
 	closer       func() error
 	confined     func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay       func(ctx context.Context, args json.RawMessage) Replay
+	resume       func(ctx context.Context, id string) (Task, error)
 	facts        func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow         *Flow
 }
@@ -84,6 +85,13 @@ func WithConfined(fn func(ctx context.Context, args json.RawMessage) (bool, stri
 // an answer this package does not know.
 func WithReplay(fn func(ctx context.Context, args json.RawMessage) Replay) Option {
 	return func(o *options) { o.replay = fn }
+}
+
+// WithTaskResumer has the tool find a task it handed back before, by
+// its ID, through fn; see [TaskResumer]. A tool built without it, or
+// with a nil fn, finds none, and [ResumeTaskOf] reports [ErrTaskLost].
+func WithTaskResumer(fn func(ctx context.Context, id string) (Task, error)) Option {
+	return func(o *options) { o.resume = fn }
 }
 
 // WithFacts has the tool claim, through fn, what a call would touch; see
@@ -166,6 +174,7 @@ func New[Args, Out any](name, description string, fn func(context.Context, Args)
 		annotations: o.annotations,
 		confined:    o.confined,
 		replay:      o.replay,
+		resume:      o.resume,
 		facts:       o.facts,
 		flow:        o.flow,
 		fn:          fn,
@@ -189,6 +198,7 @@ type typed[Args, Out any] struct {
 	annotations Annotations
 	confined    func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay      func(ctx context.Context, args json.RawMessage) Replay
+	resume      func(ctx context.Context, id string) (Task, error)
 	facts       func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow        *Flow
 	fn          func(context.Context, Args) (Out, error)
@@ -240,6 +250,11 @@ func (t *typed[Args, Out]) Replay(ctx context.Context, args json.RawMessage) Rep
 	return replayBy(t.replay, ctx, args)
 }
 
+// ResumeTask finds a task again, as [WithTaskResumer] set.
+func (t *typed[Args, Out]) ResumeTask(ctx context.Context, id string) (Task, error) {
+	return resumeBy(t.resume, ctx, id)
+}
+
 // Facts reports what a call would touch, as [WithFacts] set.
 func (t *typed[Args, Out]) Facts(ctx context.Context, args json.RawMessage) (Facts, error) {
 	return factsBy(t.facts, ctx, args)
@@ -259,6 +274,13 @@ func confinedBy(fn func(context.Context, json.RawMessage) (bool, string), ctx co
 		return false, ""
 	}
 	return fn(ctx, args)
+}
+
+func resumeBy(fn func(context.Context, string) (Task, error), ctx context.Context, id string) (Task, error) {
+	if fn == nil {
+		return nil, ErrTaskLost
+	}
+	return fn(ctx, id)
 }
 
 func replayBy(fn func(context.Context, json.RawMessage) Replay, ctx context.Context, args json.RawMessage) Replay {
@@ -360,14 +382,15 @@ func Progress(ctx context.Context, r Result) {
 }
 
 var (
-	_ Tool       = (*typed[NoArgs, string])(nil)
-	_ Strict     = (*typed[NoArgs, string])(nil)
-	_ Sequential = (*typed[NoArgs, string])(nil)
-	_ Barrier    = (*typed[NoArgs, string])(nil)
-	_ Resource   = (*typed[NoArgs, string])(nil)
-	_ Annotated  = (*typed[NoArgs, string])(nil)
-	_ Confined   = (*typed[NoArgs, string])(nil)
-	_ Replayable = (*typed[NoArgs, string])(nil)
-	_ Factual    = (*typed[NoArgs, string])(nil)
-	_ io.Closer  = (*typedCloser[NoArgs, string])(nil)
+	_ Tool        = (*typed[NoArgs, string])(nil)
+	_ Strict      = (*typed[NoArgs, string])(nil)
+	_ Sequential  = (*typed[NoArgs, string])(nil)
+	_ Barrier     = (*typed[NoArgs, string])(nil)
+	_ Resource    = (*typed[NoArgs, string])(nil)
+	_ Annotated   = (*typed[NoArgs, string])(nil)
+	_ Confined    = (*typed[NoArgs, string])(nil)
+	_ Replayable  = (*typed[NoArgs, string])(nil)
+	_ TaskResumer = (*typed[NoArgs, string])(nil)
+	_ Factual     = (*typed[NoArgs, string])(nil)
+	_ io.Closer   = (*typedCloser[NoArgs, string])(nil)
 )

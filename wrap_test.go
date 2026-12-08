@@ -213,10 +213,13 @@ func TestWrapForwardsCloseError(t *testing.T) {
 func toolProperties(t *testing.T) map[string][]string {
 	t.Helper()
 	notToolProperties := map[string]string{
-		"Tool":       "the tool itself",
-		"Recordable": "a property of a Details value",
-		"Schemer":    "a property of an argument type",
-		"Outputs":    "a capability of the harness, found on the context",
+		"Tool":         "the tool itself",
+		"Recordable":   "a property of a Details value",
+		"Schemer":      "a property of an argument type",
+		"Outputs":      "a capability of the harness, found on the context",
+		"Tasks":        "a capability of the harness, found on the context",
+		"Task":         "a handle in a Result, not a property of a tool",
+		"TaskAnswerer": "a property of a Task",
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

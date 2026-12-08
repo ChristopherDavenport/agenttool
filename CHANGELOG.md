@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added (draft, RFC 0002): tasks, a call whose work goes on after it
+  returns. `Task` is the handle a harness waits on, reads, cancels and
+  answers; a tool hands one back in `Result.Task` through `RunAsTask`,
+  only when the harness put a `Tasks` on its context, and otherwise runs
+  its work in the call. `LocalTasks` is the in-process owner. The
+  statuses and rules are MCP's Tasks extension (2026-07-28); a proof of
+  concept in mcpclient's tests runs MCP Tasks over go-sdk v1.8.0.
+
 ## v0.0.34 - 2026-12-06
 
 - Added: `Background`, the record of work a tool call started that goes
