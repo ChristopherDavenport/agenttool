@@ -17,12 +17,11 @@ import (
 	"github.com/ChristopherDavenport/agenttool"
 )
 
-// The server is the PoC's (tasks_poc_test.go), with an immediate
-// response added to each CreateTaskResult.
+// The server is newTasksServer (tasks_server_test.go), with an
+// immediate response added to each CreateTaskResult.
 
 type tasksFixture struct {
 	srv     *sdk.Server
-	store   *pocStore
 	release chan struct{}
 	sawCaps chan bool
 }
@@ -31,18 +30,18 @@ func newTasksFixture(t *testing.T) *tasksFixture {
 	t.Helper()
 	release := make(chan struct{})
 	sawCaps := make(chan bool, 16)
-	srv, store := pocServer(t, release, sawCaps)
+	srv := newTasksServer(t, release, sawCaps)
 	// Added last, so outermost: it sees the CreateTaskResult.
 	srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 			res, err := next(ctx, method, req)
-			if tr, ok := res.(*pocTaskResult); ok && tr != nil && tr.ResultType == pocResultTask {
+			if tr, ok := res.(*testTaskResult); ok && tr != nil && tr.ResultType == "task" {
 				tr.Meta = sdk.Meta{ImmediateResponseMetaKey: "slow is under way"}
 			}
 			return res, err
 		}
 	})
-	return &tasksFixture{srv: srv, store: store, release: release, sawCaps: sawCaps}
+	return &tasksFixture{srv: srv, release: release, sawCaps: sawCaps}
 }
 
 func (f *tasksFixture) connect(t *testing.T, opts ...Option) *Remote {
