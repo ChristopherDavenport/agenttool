@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.35 - 2026-12-07
 
 - Added: tasks, a call whose work goes on after it returns, experimental
   (RFC 0002, draft 0.5, in `docs/rfcs`). A tool decides to be a task
