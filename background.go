@@ -3,6 +3,7 @@ package agenttool
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -56,6 +57,19 @@ type Background struct {
 	// producer that learns it after starting writes the started record
 	// again with it ([SetTaskRef]), and a reader takes the latest.
 	Ref json.RawMessage `json:"ref,omitempty"`
+	// Consent says who allowed the work's events to start runs (RFC
+	// 0002, Part III): [ConsentConfig], [ConsentPerson] or a
+	// [ConsentRule]. "" is none: its events wait for a run something
+	// else starts. Only a started record carries it, and only the
+	// harness writes it: its recorder stamps the consent it decided for
+	// the call on every started record it files, replacing what a
+	// producer wrote, as it does an event's origin. A task's late result
+	// may start a run whatever it says.
+	Consent string `json:"consent,omitempty"`
+	// Source says what a watched source is, for a reader: the MCP server
+	// and event type it polls, say. Only a started record of kind
+	// [BackgroundKindSource] carries it.
+	Source string `json:"source,omitempty"`
 }
 
 // RecordNS implements [Recordable].
@@ -77,4 +91,66 @@ func BackgroundStart(ctx context.Context, kind, id string) error {
 // (context.WithoutCancel), to write it.
 func BackgroundEnd(ctx context.Context, kind, id, reason string) error {
 	return WriteRecord(ctx, Background{Phase: BackgroundEnded, Kind: kind, ID: id, At: time.Now().UTC(), Reason: reason})
+}
+
+// BackgroundKindSource is the Kind of the [Background] records of a
+// watched source (RFC 0002, A source's records). They are the
+// session's, beside no call.
+//
+// Experimental: agenttool RFC 0002.
+const BackgroundKindSource = "source"
+
+// The consents a started record carries (RFC 0002, Part III, Consent is
+// declared). A rule's is [ConsentRule].
+//
+// Experimental: agenttool RFC 0002.
+const (
+	// ConsentConfig is the user's configuration naming a watched source.
+	ConsentConfig = "config"
+	// ConsentPerson is a person's approval of the call.
+	ConsentPerson = "person"
+)
+
+// consentRulePrefix begins a rule's consent.
+const consentRulePrefix = "rule:"
+
+// ConsentRule is the consent of a rule of the user's that allowed the
+// call, named by the rule's source ("rule:user", "rule:session").
+//
+// Experimental: agenttool RFC 0002.
+func ConsentRule(source string) string { return consentRulePrefix + source }
+
+// ValidConsent reports whether c is a consent a started record may
+// carry: "", [ConsentConfig], [ConsentPerson], or a [ConsentRule] naming
+// a source. A harness refuses any other.
+//
+// Experimental: agenttool RFC 0002.
+func ValidConsent(c string) bool {
+	switch c {
+	case "", ConsentConfig, ConsentPerson:
+		return true
+	}
+	src, ok := strings.CutPrefix(c, consentRulePrefix)
+	return ok && src != "" && !strings.ContainsAny(src, " \t\n")
+}
+
+// SourceStart writes the started record of a watched source, now,
+// through the recorder on ctx, which the harness gives the session's
+// own and no call: id is the source's, stable across restarts, source
+// what a reader is shown, and consent who allowed its events to start
+// runs. The harness writes it before the source's first event, once per
+// watch. It is a no-op returning nil when no recorder is installed.
+//
+// Experimental: agenttool RFC 0002.
+func SourceStart(ctx context.Context, id, source, consent string) error {
+	return WriteRecord(ctx, Background{Phase: BackgroundStarted, Kind: BackgroundKindSource, ID: id, At: time.Now().UTC(), Source: source, Consent: consent})
+}
+
+// SourceEnd writes the ended record of the watched source id, with the
+// reason its watch stopped ("stopped", "session closed", "failed: ...",
+// "lost: the session restarted"), through the recorder on ctx.
+//
+// Experimental: agenttool RFC 0002.
+func SourceEnd(ctx context.Context, id, reason string) error {
+	return WriteRecord(ctx, Background{Phase: BackgroundEnded, Kind: BackgroundKindSource, ID: id, At: time.Now().UTC(), Reason: reason})
 }

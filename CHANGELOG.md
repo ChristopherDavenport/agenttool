@@ -5,6 +5,29 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: consent is declared in the record, experimental (RFC 0002,
+  draft 0.5). `Background.Consent` says who allowed a producer's events
+  to start runs (`ConsentConfig`, `ConsentPerson`, `ConsentRule`,
+  checked by `ValidConsent`). Only the harness writes it: its recorder
+  stamps the consent it decided for the call on the started records it
+  files, replacing what a producer wrote.
+- Added: a watched source's records, experimental (RFC 0002, A source's
+  records): `Background` of kind `BackgroundKindSource`, with the new
+  `Source` member, written by the harness with `SourceStart` and
+  `SourceEnd`.
+- Added: mcpclient `Remote.EventSource`, one subscription as an
+  `agenttool.EventSource` whose `Watch` polls from the harness's cursor
+  and tells its sink of a gap (with no cursor, which comes with the
+  poll's last event instead, so it never passes an event not handed
+  over), and `SourceID`, the subscription's id,
+  stable however its arguments are spelt and carrying none of them
+  verbatim (a hash). A poll that finds nothing tells a sink that is an
+  `agenttool.EventPositioner` (new, optional: `Position(ctx, cursor)`)
+  its cursor, so a watch resumed after a restart does not start from a
+  later "now" and lose what came between. `RunEvents` is unchanged.
+
 ## v0.0.35 - 2026-12-07
 
 - Added: tasks, a call whose work goes on after it returns, experimental

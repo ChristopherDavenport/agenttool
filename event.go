@@ -56,6 +56,20 @@ type EventSink interface {
 	Gap(ctx context.Context, cursor string) error
 }
 
+// EventPositioner is an optional property of an [EventSink]: a source
+// that learns its position with no event to carry it, a poll that found
+// nothing, says it with Position, so a watcher that resumes after a
+// restart starts there and not from whatever "now" is then. Events
+// between the two would otherwise be lost. A harness keeps the cursor
+// as it keeps a taken event's, and never past an event it handed over
+// and no run has taken (RFC 0002, A source's records). An error is the
+// sink not taking it, which ends the watch as Emit's does.
+//
+// Experimental: agenttool RFC 0002.
+type EventPositioner interface {
+	Position(ctx context.Context, cursor string) error
+}
+
 // EventSource is something a harness watches: an MCP server's event
 // type under a subscription, a watcher a tool set up, the language
 // server. Watch delivers the events after from ("" is from now) to sink
