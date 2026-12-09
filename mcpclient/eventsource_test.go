@@ -16,10 +16,11 @@ import (
 // sinkRecorder is an agenttool.EventSink that keeps what it is told, and
 // refuses the event whose id is refuse.
 type sinkRecorder struct {
-	mu     sync.Mutex
-	events []agenttool.EventOccurrence
-	gaps   []string
-	refuse string
+	mu        sync.Mutex
+	events    []agenttool.EventOccurrence
+	gaps      []string
+	positions []string
+	refuse    string
 }
 
 func (s *sinkRecorder) Emit(_ context.Context, ev agenttool.EventOccurrence) error {
@@ -29,6 +30,13 @@ func (s *sinkRecorder) Emit(_ context.Context, ev agenttool.EventOccurrence) err
 		return errors.New("full")
 	}
 	s.events = append(s.events, ev)
+	return nil
+}
+
+func (s *sinkRecorder) Position(_ context.Context, cursor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.positions = append(s.positions, cursor)
 	return nil
 }
 
@@ -136,5 +144,26 @@ func TestSourceID(t *testing.T) {
 	}
 	if SourceID("gh/ci", "", nil) == SourceID("gh", "/ci", nil) {
 		t.Error("a slash in a name makes two sources one")
+	}
+}
+
+// TestEventSourcePosition: a poll that finds nothing tells a positioner
+// sink its cursor, once per move, so a watch resumed after a restart
+// does not start from a later now.
+func TestEventSourcePosition(t *testing.T) {
+	f := &fakeEvents{pages: [][]map[string]any{{desc("n", []string{"poll"}, "")}}}
+	f.script = []func(map[string]json.RawMessage) (*fakePollResult, error){
+		step("c1", false, 0),
+		step("c1", false, 0),
+		step("c2", false, 0, "a"),
+		step("c3", false, 0),
+	}
+	sink := &sinkRecorder{}
+	_ = watch(t, f, EventLoop{Name: "n"}, "", sink)
+	if fmt.Sprint(sink.positions) != "[c1 c3]" {
+		t.Errorf("positions %v, want [c1 c3]: the empty polls that moved", sink.positions)
+	}
+	if len(sink.events) != 1 || sink.events[0].Cursor != "c2" {
+		t.Errorf("events %+v", sink.events)
 	}
 }

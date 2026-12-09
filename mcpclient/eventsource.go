@@ -20,8 +20,10 @@ import (
 // Each event of a poll goes to the sink in order, the last carrying the
 // poll's cursor and the others none, since the server says no position
 // between them: a watch resumed from the last cursor taken polls the
-// batch again, and the ids deduplicate it. An error from the sink stops
-// the watch, which Watch returns, without advancing past the event.
+// batch again, and the ids deduplicate it. A poll that found nothing
+// tells a sink that is an [agenttool.EventPositioner] its cursor, when
+// it moved. An error from the sink stops the watch, which Watch
+// returns, without advancing past the event.
 //
 // Experimental: agenttool RFC 0002.
 func (s *Remote) EventSource(l EventLoop) agenttool.EventSource {
@@ -57,6 +59,18 @@ func (rs *remoteSource) Watch(ctx context.Context, from string, sink agenttool.E
 	l := rs.l
 	l.OnGap = nil
 	return rs.r.runEvents(ctx, l, cursor, func(ctx context.Context, evs []EventOccurrence, after *string) error {
+		if len(evs) == 0 {
+			// A poll that found nothing still moves the position, which
+			// a sink that keeps it is told.
+			if pos, ok := sink.(agenttool.EventPositioner); ok && after != nil && *after != "" && (cursor == nil || *after != *cursor) {
+				if err := pos.Position(ctx, *after); err != nil {
+					return err
+				}
+			}
+			cursor = after
+			return nil
+		}
+		cursor = after
 		for i, ev := range evs {
 			occ := agenttool.EventOccurrence{ID: ev.EventID, Name: ev.Name, Time: ev.Timestamp, Data: ev.Data}
 			if i == len(evs)-1 && after != nil {

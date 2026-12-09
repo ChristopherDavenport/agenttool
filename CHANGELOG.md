@@ -21,7 +21,10 @@ versions may break the API.
   `agenttool.EventSource` whose `Watch` polls from the harness's cursor
   and tells its sink of a gap, and `SourceID`, the subscription's id,
   stable however its arguments are spelt and carrying none of them
-  verbatim (a hash). `RunEvents` is unchanged.
+  verbatim (a hash). A poll that finds nothing tells a sink that is an
+  `agenttool.EventPositioner` (new, optional: `Position(ctx, cursor)`)
+  its cursor, so a watch resumed after a restart does not start from a
+  later "now" and lose what came between. `RunEvents` is unchanged.
 
 ## v0.0.35 - 2026-12-07
 
