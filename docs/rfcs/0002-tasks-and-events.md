@@ -170,10 +170,12 @@ This RFC amends RFC 0001 in three places, listed in [Amendments to RFC
   the session is a started one. It is read over the whole session, not
   the path the person views: work runs whichever branch is viewed.
 - **Listening**: a session with no run going, attached to a live
-  harness, that has something open that may start a run: open work a
-  call started whose end the harness delivers as a late result (a task,
-  or a process or sub-agent written with the same record), or an open
-  watched source with consent.
+  harness, that has something open that may start a run: an open task,
+  whose late result may, or an open watched source with consent. Other
+  work a call left running with a `Background` record (a process run as
+  no task) is open but may not start a run: what it delivers waits for
+  a run something else starts ([Every run nobody asked
+  for](#part-iii-delivery)).
 
 ## Which kind
 
