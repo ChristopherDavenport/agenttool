@@ -8,7 +8,8 @@ Draft 0.2 folds in the answers of a study that built on draft 0.1
 (agentstudies `round12/tasks-events`); draft 0.3, what came of building
 new tools on 0.2 through dax; draft 0.4, a review of the text and
 porting dax's background sub-agents; draft 0.5, the first runs of a dax
-built on 0.4 against a real model. See [Changes since 0.4](#changes-since-04).
+built on 0.4 against a real model, and declaring in the record what may
+start a run. See [Changes since 0.4](#changes-since-04).
 
 ## Summary
 
@@ -30,6 +31,13 @@ The harness owns both. It waits for a task's end and delivers the late
 result to the call that started it. It runs event sources, and it
 delivers their events as outside input. Neither part polls: a task's
 handle signals its end, and a source writes to a sink.
+
+Both are declared in the session's record as they are set going: a
+task's started record beside its call, a watched source's started
+record when its watch starts, each saying who consented to its starting
+runs. What the session has in motion, and whether something may start a
+run while it is idle, is read from those records alone, by a client, a
+resumed session or a reader of the session long after.
 
 The task half follows MCP's Tasks extension (`io.modelcontextprotocol/tasks`,
 SEP-2663) and the event half follows MCP Events (`io.modelcontextprotocol/events`,
@@ -150,6 +158,15 @@ This RFC amends RFC 0001 in three places, listed in [Amendments to RFC
   the source.
 - **Gap**: events lost before a cursor, because the source no longer
   reaches back that far, or never issued the cursor.
+- **Consent**: who allowed a producer's events to start runs
+  ([Who may start runs](#part-iii-delivery)): the user's configuration,
+  a person's approval of the call, or a rule of the user's. It is
+  declared in the producer's started record.
+- **Open**: a task or a watched source whose latest record is a started
+  one.
+- **Listening**: a session with no run going that has something open
+  that may start a run: any open task, since its late result does, or
+  an open watched source with consent.
 
 ## Which kind
 
@@ -245,9 +262,28 @@ and what a resumed session reads to find the work again.
 
 A client MUST show a call whose latest record is a started one as still
 in motion, and only an ended record ends it. The record is RFC 0001's
-`Background`, which this RFC gives the kind `task` and the member `Ref`;
-work of another kind (a process a tool left running without a task) may
-write it too.
+`Background`, which this RFC gives the kinds `task` and `source`
+([A source's records](#a-sources-records)) and the members `Ref` and
+`Consent`; work of another kind (a process a tool left running without
+a task) may write it too.
+
+**Consent.** A task's started record carries the consent its call had
+for the task's events to start runs ([Part III](#part-iii-delivery)),
+and none when the call had none. The harness decides it before the
+call runs and puts it on the call's context (`ContextWithConsent`); the
+owner, which gives the work the call's context values, writes it into
+every started record of the task, a rewrite for its `Ref` included.
+Consent says nothing of the late result, which may always start a run.
+
+**What a client shows.** A client SHOULD list what is open, tasks and
+watched sources alike, apart from the conversation, where it stays in
+view whatever has scrolled: each with its kind, what started it (the
+call's tool, the source), when it started, and whether it may start a
+run, showing those that may not as quieter. A client MUST NOT show a
+session that is listening as idle: a run may start with nobody
+prompting it. Both are read from the records, never from the harness's
+memory, so a client attached to a session, or reading it later, shows
+the same.
 
 ### Starting a task
 
@@ -384,7 +420,10 @@ When a call returns a result with a task, the harness:
    MUST NOT record the handle;
 2. MUST make sure the started record is there: `Tasks.Start` wrote it
    for a task it started; for a task a tool handed back from elsewhere,
-   a remote server's, the harness writes it on seeing the handle;
+   a remote server's, the harness writes it on seeing the handle. Either
+   way it carries the call's consent, which the harness put on the
+   call's context before the call ran
+   ([The records](#the-records));
 3. MUST wait on `Done`, read `State`, write the ended record and deliver
    the late result: the whole result, its parts and not only its text,
    or the failure, or the cancellation, as an input that names the call
@@ -431,7 +470,11 @@ changes which calls are ambiguous:
 
 On resuming a session, the harness takes each started record with no
 ended record after it, the latest for each task, and hands it to the
-call's tool: `ResumeTaskOf(ctx, tool, started)`.
+call's tool: `ResumeTaskOf(ctx, tool, started)`. The context carries
+the record's consent (`ContextWithConsent`), so the resumed task's
+events start runs as they did before, and its started record, written
+again, keeps it. The harness MUST NOT give a resumed task consent its
+record does not carry.
 
 - A tool that finds the task again (`IsTaskResumer`) returns a handle,
   and the harness waits on it as on any task. A remote server's tool
@@ -513,6 +556,47 @@ the last cursor it took, and passes it as `from` to resume.
   lost events reads the state some other way, usually through a tool.
 - **A watched source's lifetime is the harness's.** It runs while its
   context does.
+
+### A source's records
+
+A watched source is declared in the session as a task is, with the same
+`Background` record of kind `source`, written by the harness, which
+runs the source. No call started it, so the records are the session's,
+beside no call.
+
+- The **started record** has phase `started`, kind `source`, the
+  source's **id**, what it is (`Source`: the name a reader is shown,
+  the MCP server and event type with its arguments, say), when the
+  watch started, and its consent: the user's configuration when that
+  is what names the source, and none for a source a project's
+  configuration names. The id is stable for the same source across
+  restarts: the source's configuration, canonicalised (an MCP source's
+  server, event type and arguments however spelt).
+- The **ended record** has phase `ended`, kind `source`, the id, when
+  the watch stopped, and a reason: `stopped` (the configuration dropped
+  it), `session closed`, `failed: <error>` for a source the harness gave
+  up on, and `lost: the session restarted` for one a resumed session
+  finds open.
+
+The harness:
+
+1. MUST write a source's started record before it delivers the source's
+   first event, and once per watch: a watch that stops and is resumed
+   from its cursor within the harness's life, a server restarted, is
+   the same watch;
+2. MUST write the ended record when the watch stops for good, by any
+   path, the session's close included;
+3. on resuming a session, MUST end each source record it finds open as
+   `lost: the session restarted`, then write a fresh started record for
+   each source its configuration names now. A source the configuration
+   no longer names stays ended, and one it newly names is started, so
+   the record says what the session listens to from here, and what it
+   listened to before.
+
+An emitting call writes no record of its own. A call's inbox lives while
+the call runs, inside a run, and a task's inbox while the task does, so
+the call's row and the task's started record already say it is
+there.
 
 ### Emitting from a tool
 
@@ -626,6 +710,16 @@ unasked is the user's choice, but not an approval of the call; whether
 it is consent is open. Consent is the call's, kept with it: on a
 resumed session it holds as recorded, and is not asked again.
 
+**Consent is declared.** A harness MUST record consent in the producer's
+started record ([The records](#the-records), [A source's
+records](#a-sources-records)) before the producer's first event can
+start a run, and MUST decide whether an event may start a run from that
+record's consent alone, never from a fact it keeps only in memory. The
+consent says who gave it: `config` for the user's configuration,
+`person` for a person's approval of the call, and `rule:` with the
+rule's source for a rule of the user's. A record with no consent is a
+producer whose events wait for a run something else starts.
+
 No producer can grant itself the right: not a tool for its inbox, not a
 project's MCP server for its events, and not a call the harness ran
 without an approval that covered it. This is RFC 0001's rule for
@@ -650,7 +744,13 @@ input names with `from_link` (format 0.14); a local task has none, and
 the trigger alone ties the input to its call. An event's input has the
 trigger of its producer: for an emitting call, the tool as source, the
 call as ref, and the task and the cause beside it; for a watched
-source, the source, its event's id as ref, and its type.
+source, the source, its event's id as ref, its type, and beside them
+the id of the source's started record (`source_id`). Every event's
+input thus names what declared its producer: the task's started record,
+by its call and task; the source's, by its id; or, for a call's own
+inbox, the call, which was running. A reader that finds an event whose
+producer was not declared, or was already ended, has found a harness
+that broke [Tracing an event](#tracing-an-event).
 
 ## Part IV: Bindings
 
@@ -665,7 +765,9 @@ source, the source, its event's id as ref, and its type.
 | work's message, ref, output | `SetTaskMessage`, `SetTaskRef`, `TaskWriter` |
 | the task the work runs under | `TaskIDFrom` |
 | why a task was cancelled | `ContextWithCancelReason` |
-| the records | `Background` (`Ref` on a started record), `BackgroundKindTask` |
+| the records | `Background` (`Ref` and `Consent` on a started record, `Source` on a source's), `BackgroundKindTask`, `BackgroundKindSource` |
+| consent | `Consent` (`ConsentConfig`, `ConsentPerson`, `ConsentRule`); on the call's context: `ContextWithConsent`, `ConsentFrom`; `BackgroundStart` and `SetTaskRef` write it |
+| a source's records | `SourceStart`, `SourceEnd`, written through the session's recorder, beside no call |
 | finding a task again | `TaskResumer` (`ResumeTask(ctx, started Background)`), `IsTaskResumer`, `ResumeTaskOf`, `WithTaskResumer`; `Wrap` and `Follow` forward it |
 | in-process task owner | `LocalTasks` (`Start`, `Get`, `Forget`, `AskThroughTask`, `KeepOutput`, `TTL`) |
 | lost, unreachable | `ErrTaskLost`, `ErrTaskDetached` |
@@ -715,8 +817,12 @@ Events:
 (polling `tasks/get`, `tasks/cancel`, `tasks/update`), sets `Mcp-Name`
 through `TaskHeaders`, and makes the remote's tools resume tasks
 (`Remote.ResumeTask`). For events it polls and takes webhooks
-(`EventLoop`, `NewWebhookReceiver`); the binding wraps one subscription
-as an `EventSource`.
+(`EventLoop`, `NewWebhookReceiver`), and `Remote.EventSource(name,
+arguments)` wraps one subscription as an `EventSource`, whose `Watch`
+polls from the cursor the harness gives it and whose id is
+`EventKey`'s, with the server's name before it. A harness runs it as
+any other source, through the same inbox, records and consent as a
+tool's events; it keeps no MCP-only path.
 
 **mcpserver** `AddTasks`, for a client that declared the extension,
 puts a `LocalTasks` (with `AskThroughTask`) on each call's context,
@@ -780,7 +886,12 @@ reported.
 
 **A harness** that takes tasks MUST meet Part I's "The harness's part"
 and "Replay and resume", and Part III. One that takes events MUST meet
-Part II's "Tracing an event" and "The harness's part", and Part III.
+Part II's "A source's records", "Tracing an event" and "The harness's
+part", and Part III.
+
+**A client** that shows a session MUST NOT show it as idle while it is
+listening, and reads what is open from the records alone ([The
+records](#the-records), What a client shows).
 
 **A binding** MUST map the statuses and the completed-versus-failed
 rule without reinterpreting them. The MCP binding's test is the official
@@ -874,6 +985,25 @@ From the first runs of a dax built on 0.4 against a real model
   the open question of a permission mode.
 - The loop guard's "while handling" is the run that took the event.
 - An event's record is described (informative).
+
+From making the record say what may start a run (2026-12-08). dax kept
+an approved call's consent in memory, so a resumed task's events lost
+it, ran MCP events on a path of their own that wrote no record of the
+subscription, and its client drew a session as idle while a task or a
+subscription could start the next run:
+
+- Consent is declared: in the started record (`Consent`), put on the
+  call's context before it runs, and read back on resume. A harness
+  decides from the record, never from memory.
+- A watched source has records: `Background` of kind `source`, the
+  session's, started before its first event, ended by any path, ended as
+  lost and started again on resume. An emitting call writes none.
+- An event from a watched source names its source's record
+  (`source_id`).
+- Listening: what a client shows of what is open, and that a session
+  that may start a run by itself is not idle.
+- MCP: `Remote.EventSource`, so an MCP subscription is a source like
+  any other, through the same inbox and records.
 
 ## Changes since 0.3
 
