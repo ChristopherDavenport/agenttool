@@ -3,6 +3,7 @@ package agenttool
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -59,8 +60,11 @@ type Background struct {
 	// Consent says who allowed the work's events to start runs (RFC
 	// 0002, Part III): [ConsentConfig], [ConsentPerson] or a
 	// [ConsentRule]. "" is none: its events wait for a run something
-	// else starts. Only a started record carries it; a task's late
-	// result may start a run whatever it says.
+	// else starts. Only a started record carries it, and only the
+	// harness writes it: its recorder stamps the consent it decided for
+	// the call on every started record it files, replacing what a
+	// producer wrote, as it does an event's origin. A task's late result
+	// may start a run whatever it says.
 	Consent string `json:"consent,omitempty"`
 	// Source says what a watched source is, for a reader: the MCP server
 	// and event type it polls, say. Only a started record of kind
@@ -75,10 +79,8 @@ func (Background) RecordNS() string { return BackgroundNS }
 // through the recorder on ctx: the call's context, whose call the
 // recorder files it beside. It is a no-op returning nil when no
 // recorder is installed.
-//
-// The record carries the consent on ctx ([ConsentFrom]).
 func BackgroundStart(ctx context.Context, kind, id string) error {
-	return WriteRecord(ctx, Background{Phase: BackgroundStarted, Kind: kind, ID: id, At: time.Now().UTC(), Consent: ConsentFrom(ctx)})
+	return WriteRecord(ctx, Background{Phase: BackgroundStarted, Kind: kind, ID: id, At: time.Now().UTC()})
 }
 
 // BackgroundEnd writes the ended record of work a call started, with
@@ -118,26 +120,18 @@ const consentRulePrefix = "rule:"
 // Experimental: agenttool RFC 0002.
 func ConsentRule(source string) string { return consentRulePrefix + source }
 
-// consentKey is the context key of the consent.
-type consentKey struct{}
-
-// ContextWithConsent returns ctx carrying consent, the call's consent for
-// its events to start runs, which the harness decides before the call
-// runs. [BackgroundStart], [LocalTasks.Start] and [SetTaskRef] write it
-// into the started record; a harness resuming a task puts the record's
-// back on the context it resumes it under.
+// ValidConsent reports whether c is a consent a started record may
+// carry: "", [ConsentConfig], [ConsentPerson], or a [ConsentRule] naming
+// a source. A harness refuses any other.
 //
 // Experimental: agenttool RFC 0002.
-func ContextWithConsent(ctx context.Context, consent string) context.Context {
-	return context.WithValue(ctx, consentKey{}, consent)
-}
-
-// ConsentFrom returns the consent on ctx, "" for none.
-//
-// Experimental: agenttool RFC 0002.
-func ConsentFrom(ctx context.Context) string {
-	c, _ := ctx.Value(consentKey{}).(string)
-	return c
+func ValidConsent(c string) bool {
+	switch c {
+	case "", ConsentConfig, ConsentPerson:
+		return true
+	}
+	src, ok := strings.CutPrefix(c, consentRulePrefix)
+	return ok && src != "" && !strings.ContainsAny(src, " \t\n")
 }
 
 // SourceStart writes the started record of a watched source, now,

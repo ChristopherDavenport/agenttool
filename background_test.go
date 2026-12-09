@@ -52,11 +52,10 @@ func TestBackgroundRecordsAreWrittenBesideTheCall(t *testing.T) {
 	}
 }
 
-// Consent on the context goes into the started records of a background
-// call and of a task, the rewrite SetTaskRef makes included, and a
-// watched source's records are of kind source, with its consent and
-// what it is.
-func TestConsentIsDeclaredInTheStartedRecord(t *testing.T) {
+// A producer writes no consent: a background call's and a task's started
+// records carry none, the harness's recorder stamps it. A watched
+// source's records are of kind source, with its consent and what it is.
+func TestTheHarnessDeclaresConsentAndSources(t *testing.T) {
 	var got []agenttool.Background
 	var mu sync.Mutex
 	ctx := agenttool.ContextWithRecorder(context.Background(), func(_ context.Context, rec *agenttool.Record) error {
@@ -69,10 +68,7 @@ func TestConsentIsDeclaredInTheStartedRecord(t *testing.T) {
 		mu.Unlock()
 		return nil
 	})
-	if agenttool.ConsentFrom(ctx) != "" {
-		t.Error("consent with none set")
-	}
-	cctx := agenttool.ContextWithConsent(agenttool.WithCall(ctx, agenttool.Call{ID: "call_1"}), agenttool.ConsentRule("user"))
+	cctx := agenttool.WithCall(ctx, agenttool.Call{ID: "call_1"})
 	if err := agenttool.BackgroundStart(cctx, "process", "3"); err != nil {
 		t.Fatal(err)
 	}
@@ -84,16 +80,15 @@ func TestConsentIsDeclaredInTheStartedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-task.Done()
-	if err := agenttool.SourceStart(ctx, "mcp:gh/ci {}", "gh ci", agenttool.ConsentConfig); err != nil {
+	if err := agenttool.SourceStart(ctx, "mcp:abc", "gh ci", agenttool.ConsentConfig); err != nil {
 		t.Fatal(err)
 	}
-	if err := agenttool.SourceEnd(ctx, "mcp:gh/ci {}", "session closed"); err != nil {
+	if err := agenttool.SourceEnd(ctx, "mcp:abc", "session closed"); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	var started []agenttool.Background
-	var sources []agenttool.Background
+	var started, sources []agenttool.Background
 	for _, b := range got {
 		switch {
 		case b.Kind == agenttool.BackgroundKindSource:
@@ -106,8 +101,8 @@ func TestConsentIsDeclaredInTheStartedRecord(t *testing.T) {
 		t.Fatalf("started records %+v, want the call's, the task's and its rewrite", started)
 	}
 	for _, b := range started {
-		if b.Consent != "rule:user" {
-			t.Errorf("started record %+v: consent %q, want rule:user", b, b.Consent)
+		if b.Consent != "" {
+			t.Errorf("started record %+v: a producer wrote consent %q", b, b.Consent)
 		}
 	}
 	if string(started[2].Ref) != `{"pgid":7}` {
@@ -117,5 +112,16 @@ func TestConsentIsDeclaredInTheStartedRecord(t *testing.T) {
 		sources[0].Source != "gh ci" || sources[1].Phase != agenttool.BackgroundEnded || sources[1].Reason != "session closed" ||
 		sources[1].ID != sources[0].ID {
 		t.Errorf("source records %+v", sources)
+	}
+}
+
+func TestValidConsent(t *testing.T) {
+	for c, want := range map[string]bool{
+		"": true, "config": true, "person": true, "rule:user": true, agenttool.ConsentRule("session"): true,
+		"rule:": false, "rule:a b": false, "anyone": false, "Person": false,
+	} {
+		if got := agenttool.ValidConsent(c); got != want {
+			t.Errorf("ValidConsent(%q) = %v, want %v", c, got, want)
+		}
 	}
 }

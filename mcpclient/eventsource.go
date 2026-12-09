@@ -2,8 +2,9 @@ package mcpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"strings"
 
 	"github.com/ChristopherDavenport/agenttool"
 )
@@ -28,14 +29,18 @@ func (s *Remote) EventSource(l EventLoop) agenttool.EventSource {
 }
 
 // SourceID is the id of the watched source that is server's
-// subscription to the event type name with args, stable across restarts
-// and however the arguments are spelt: the id its records carry (RFC
-// 0002, A source's records).
+// subscription to the event type name with args: the records' id (RFC
+// 0002, A source's records), stable across restarts and however the
+// arguments are spelt. It carries no argument verbatim, since it reaches
+// every event's trigger and what the model reads: it is "mcp:" and a
+// hash of the server, the type and the canonical arguments. A host says
+// what the source is, for the user, in the record's Source.
 //
 // Experimental: agenttool RFC 0002.
 func SourceID(server, name string, args json.RawMessage) string {
-	_, canon, _ := strings.Cut(EventKey(name, args), "\x00")
-	return "mcp:" + server + "/" + name + " " + canon
+	key, _ := json.Marshal([]string{server, EventKey(name, args)})
+	sum := sha256.Sum256(key)
+	return "mcp:" + hex.EncodeToString(sum[:12])
 }
 
 type remoteSource struct {

@@ -116,12 +116,25 @@ func TestEventSourceRefused(t *testing.T) {
 // TestSourceID: a subscription's id is stable however its arguments are
 // spelt, and names the server and the type.
 func TestSourceID(t *testing.T) {
-	a := SourceID("gh", "ci", json.RawMessage(`{"b":1, "a":"x"}`))
-	b := SourceID("gh", "ci", json.RawMessage(`{"a":"x","b":1}`))
-	if a != b || a != `mcp:gh/ci {"a":"x","b":1}` {
+	a := SourceID("gh", "ci", json.RawMessage(`{"b":1, "a":"secret"}`))
+	b := SourceID("gh", "ci", json.RawMessage(`{"a":"secret","b":1}`))
+	if a != b || !strings.HasPrefix(a, "mcp:") || len(a) != len("mcp:")+24 {
 		t.Errorf("ids %q, %q", a, b)
 	}
-	if got := SourceID("gh", "ci", nil); got != "mcp:gh/ci {}" {
-		t.Errorf("no arguments: %q", got)
+	if strings.Contains(a, "secret") || strings.Contains(a, "gh") {
+		t.Errorf("id %q carries the configuration verbatim", a)
+	}
+	for _, other := range []string{
+		SourceID("gh", "ci", nil),
+		SourceID("gh", "ci", json.RawMessage(`{"a":"other","b":1}`)),
+		SourceID("gh/ci", "", nil),
+		SourceID("g", "h/ci", nil),
+	} {
+		if other == a {
+			t.Errorf("distinct sources share id %q", a)
+		}
+	}
+	if SourceID("gh/ci", "", nil) == SourceID("gh", "/ci", nil) {
+		t.Error("a slash in a name makes two sources one")
 	}
 }
