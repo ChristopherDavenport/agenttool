@@ -235,7 +235,7 @@ func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
 	if !ok {
 		return nil
 	}
-	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, Ref: ref})
+	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, Ref: ref, Consent: ConsentFrom(lt.rec)})
 }
 
 // BackgroundKindTask is the Kind of the [Background] records of a task.
@@ -332,7 +332,7 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 	}
 	now := time.Now().UTC()
 	rec := context.WithoutCancel(ctx)
-	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now}); err != nil {
+	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now, Consent: ConsentFrom(rec)}); err != nil {
 		return nil, fmt.Errorf("agenttool: task %s: the started record: %w", id, err)
 	}
 	wctx, cancel := context.WithCancel(rec)

@@ -56,6 +56,16 @@ type Background struct {
 	// producer that learns it after starting writes the started record
 	// again with it ([SetTaskRef]), and a reader takes the latest.
 	Ref json.RawMessage `json:"ref,omitempty"`
+	// Consent says who allowed the work's events to start runs (RFC
+	// 0002, Part III): [ConsentConfig], [ConsentPerson] or a
+	// [ConsentRule]. "" is none: its events wait for a run something
+	// else starts. Only a started record carries it; a task's late
+	// result may start a run whatever it says.
+	Consent string `json:"consent,omitempty"`
+	// Source says what a watched source is, for a reader: the MCP server
+	// and event type it polls, say. Only a started record of kind
+	// [BackgroundKindSource] carries it.
+	Source string `json:"source,omitempty"`
 }
 
 // RecordNS implements [Recordable].
@@ -65,8 +75,10 @@ func (Background) RecordNS() string { return BackgroundNS }
 // through the recorder on ctx: the call's context, whose call the
 // recorder files it beside. It is a no-op returning nil when no
 // recorder is installed.
+//
+// The record carries the consent on ctx ([ConsentFrom]).
 func BackgroundStart(ctx context.Context, kind, id string) error {
-	return WriteRecord(ctx, Background{Phase: BackgroundStarted, Kind: kind, ID: id, At: time.Now().UTC()})
+	return WriteRecord(ctx, Background{Phase: BackgroundStarted, Kind: kind, ID: id, At: time.Now().UTC(), Consent: ConsentFrom(ctx)})
 }
 
 // BackgroundEnd writes the ended record of work a call started, with
@@ -77,4 +89,74 @@ func BackgroundStart(ctx context.Context, kind, id string) error {
 // (context.WithoutCancel), to write it.
 func BackgroundEnd(ctx context.Context, kind, id, reason string) error {
 	return WriteRecord(ctx, Background{Phase: BackgroundEnded, Kind: kind, ID: id, At: time.Now().UTC(), Reason: reason})
+}
+
+// BackgroundKindSource is the Kind of the [Background] records of a
+// watched source (RFC 0002, A source's records). They are the
+// session's, beside no call.
+//
+// Experimental: agenttool RFC 0002.
+const BackgroundKindSource = "source"
+
+// The consents a started record carries (RFC 0002, Part III, Consent is
+// declared). A rule's is [ConsentRule].
+//
+// Experimental: agenttool RFC 0002.
+const (
+	// ConsentConfig is the user's configuration naming a watched source.
+	ConsentConfig = "config"
+	// ConsentPerson is a person's approval of the call.
+	ConsentPerson = "person"
+)
+
+// consentRulePrefix begins a rule's consent.
+const consentRulePrefix = "rule:"
+
+// ConsentRule is the consent of a rule of the user's that allowed the
+// call, named by the rule's source ("rule:user", "rule:session").
+//
+// Experimental: agenttool RFC 0002.
+func ConsentRule(source string) string { return consentRulePrefix + source }
+
+// consentKey is the context key of the consent.
+type consentKey struct{}
+
+// ContextWithConsent returns ctx carrying consent, the call's consent for
+// its events to start runs, which the harness decides before the call
+// runs. [BackgroundStart], [LocalTasks.Start] and [SetTaskRef] write it
+// into the started record; a harness resuming a task puts the record's
+// back on the context it resumes it under.
+//
+// Experimental: agenttool RFC 0002.
+func ContextWithConsent(ctx context.Context, consent string) context.Context {
+	return context.WithValue(ctx, consentKey{}, consent)
+}
+
+// ConsentFrom returns the consent on ctx, "" for none.
+//
+// Experimental: agenttool RFC 0002.
+func ConsentFrom(ctx context.Context) string {
+	c, _ := ctx.Value(consentKey{}).(string)
+	return c
+}
+
+// SourceStart writes the started record of a watched source, now,
+// through the recorder on ctx, which the harness gives the session's
+// own and no call: id is the source's, stable across restarts, source
+// what a reader is shown, and consent who allowed its events to start
+// runs. The harness writes it before the source's first event, once per
+// watch. It is a no-op returning nil when no recorder is installed.
+//
+// Experimental: agenttool RFC 0002.
+func SourceStart(ctx context.Context, id, source, consent string) error {
+	return WriteRecord(ctx, Background{Phase: BackgroundStarted, Kind: BackgroundKindSource, ID: id, At: time.Now().UTC(), Source: source, Consent: consent})
+}
+
+// SourceEnd writes the ended record of the watched source id, with the
+// reason its watch stopped ("stopped", "session closed", "failed: ...",
+// "lost: the session restarted"), through the recorder on ctx.
+//
+// Experimental: agenttool RFC 0002.
+func SourceEnd(ctx context.Context, id, reason string) error {
+	return WriteRecord(ctx, Background{Phase: BackgroundEnded, Kind: BackgroundKindSource, ID: id, At: time.Now().UTC(), Reason: reason})
 }

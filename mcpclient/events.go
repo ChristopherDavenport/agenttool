@@ -500,11 +500,41 @@ func sleepTimer(ctx context.Context, d time.Duration) error {
 // returned. It does not retry; a host that wants that runs it again,
 // which resumes from the saved cursor.
 func (s *Remote) RunEvents(ctx context.Context, l EventLoop, handle func(context.Context, EventOccurrence) error) error {
-	if _, err := s.eventsSession(); err != nil {
-		return err
-	}
 	if l.Cursors == nil {
 		l.Cursors = NewMemoryCursors()
+	}
+	key := EventKey(l.Name, l.Arguments)
+	cursor, err := l.Cursors.Load(ctx, key)
+	if err != nil {
+		return fmt.Errorf("mcp: events: loading the cursor: %w", err)
+	}
+	var gap func(context.Context, string) error
+	if l.OnGap != nil {
+		gap = func(ctx context.Context, cursor string) error { l.OnGap(ctx, cursor); return nil }
+	}
+	return s.runEvents(ctx, l, cursor, func(ctx context.Context, evs []EventOccurrence, cursor *string) error {
+		for _, ev := range evs {
+			if err := handle(ctx, ev); err != nil {
+				return err
+			}
+		}
+		if cursor != nil {
+			if err := l.Cursors.Save(ctx, key, *cursor); err != nil {
+				return fmt.Errorf("mcp: events: saving the cursor: %w", err)
+			}
+		}
+		return nil
+	}, gap)
+}
+
+// runEvents is the poll loop from cursor: each poll's new events, and the
+// cursor after them (nil for a type that does not replay), go to batch,
+// whose error stops the loop, as gap's does; gap, when not nil, is told
+// of a poll that started later than the cursor, before its batch.
+// l.Cursors and l.OnGap are not read.
+func (s *Remote) runEvents(ctx context.Context, l EventLoop, cursor *string, batch func(context.Context, []EventOccurrence, *string) error, gap func(context.Context, string) error) error {
+	if _, err := s.eventsSession(); err != nil {
+		return err
 	}
 	floor := l.Floor
 	if floor <= 0 {
@@ -515,11 +545,6 @@ func (s *Remote) RunEvents(ctx context.Context, l EventLoop, handle func(context
 		sleep = sleepTimer
 	}
 	seen := newSeenSet(l.Seen)
-	key := EventKey(l.Name, l.Arguments)
-	cursor, err := l.Cursors.Load(ctx, key)
-	if err != nil {
-		return fmt.Errorf("mcp: events: loading the cursor: %w", err)
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -528,25 +553,23 @@ func (s *Remote) RunEvents(ctx context.Context, l EventLoop, handle func(context
 		if err != nil {
 			return err
 		}
-		if res.Truncated && res.Cursor != nil && l.OnGap != nil {
-			l.OnGap(ctx, *res.Cursor)
-		}
-		for _, ev := range res.Events {
-			if !seen.add(ev.EventID) {
-				continue
-			}
-			if err := handle(ctx, ev); err != nil {
+		if res.Truncated && res.Cursor != nil && gap != nil {
+			if err := gap(ctx, *res.Cursor); err != nil {
 				return err
 			}
+		}
+		var fresh []EventOccurrence
+		for _, ev := range res.Events {
+			if seen.add(ev.EventID) {
+				fresh = append(fresh, ev)
+			}
+		}
+		if err := batch(ctx, fresh, res.Cursor); err != nil {
+			return err
 		}
 		// A type that does not replay answers a null cursor, and is
 		// polled with none.
 		cursor = res.Cursor
-		if cursor != nil {
-			if err := l.Cursors.Save(ctx, key, *cursor); err != nil {
-				return fmt.Errorf("mcp: events: saving the cursor: %w", err)
-			}
-		}
 		if res.HasMore {
 			continue
 		}
