@@ -15,7 +15,9 @@ import (
 // consent as a tool's events. Watch polls from the cursor the harness
 // gives it, with l's Floor, MaxAge, MaxEvents, Seen and Sleep; l's
 // Cursors and OnGap are not used, since the harness keeps the cursor and
-// the sink is told of a gap.
+// the sink is told of a gap, with no cursor: the poll's cursor comes
+// with its last event, or as a position, so it is never kept past an
+// event the sink has not been handed.
 //
 // Each event of a poll goes to the sink in order, the last carrying the
 // poll's cursor and the others none, since the server says no position
@@ -81,5 +83,11 @@ func (rs *remoteSource) Watch(ctx context.Context, from string, sink agenttool.E
 			}
 		}
 		return nil
-	}, func(ctx context.Context, cursor string) error { return sink.Gap(ctx, cursor) })
+	}, func(ctx context.Context, _ string) error {
+		// The gap is told before the poll's events are handed over, so
+		// it carries no cursor: one saved now would pass them. The
+		// poll's cursor reaches the sink with its last event, or as a
+		// position when it had none.
+		return sink.Gap(ctx, "")
+	})
 }

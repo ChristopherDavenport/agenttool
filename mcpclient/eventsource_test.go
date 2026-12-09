@@ -94,8 +94,9 @@ func TestEventSourceWatch(t *testing.T) {
 	if sink.events[0].Name != "n" || string(sink.events[0].Data) != `{"id":"a"}` || sink.events[0].Time.IsZero() {
 		t.Errorf("first event %+v", sink.events[0])
 	}
-	if fmt.Sprint(sink.gaps) != "[c3]" {
-		t.Errorf("gaps %v, want [c3]", sink.gaps)
+	// The gap carries no cursor: c3 comes with d, after it.
+	if len(sink.gaps) != 1 || sink.gaps[0] != "" {
+		t.Errorf("gaps %q, want one with no cursor", sink.gaps)
 	}
 	if string(f.polls[0]["cursor"]) != `"c0"` {
 		t.Errorf("first poll cursor %s, want the harness's \"c0\"", f.polls[0]["cursor"])

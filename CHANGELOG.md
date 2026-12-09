@@ -19,7 +19,9 @@ versions may break the API.
   `SourceEnd`.
 - Added: mcpclient `Remote.EventSource`, one subscription as an
   `agenttool.EventSource` whose `Watch` polls from the harness's cursor
-  and tells its sink of a gap, and `SourceID`, the subscription's id,
+  and tells its sink of a gap (with no cursor, which comes with the
+  poll's last event instead, so it never passes an event not handed
+  over), and `SourceID`, the subscription's id,
   stable however its arguments are spelt and carrying none of them
   verbatim (a hash). A poll that finds nothing tells a sink that is an
   `agenttool.EventPositioner` (new, optional: `Position(ctx, cursor)`)
