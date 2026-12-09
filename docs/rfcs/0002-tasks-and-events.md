@@ -168,7 +168,11 @@ This RFC amends RFC 0001 in three places, listed in [Amendments to RFC
   producer's to say.
 - **Open**: work or a watched source whose latest record anywhere in
   the session is a started one. It is read over the whole session, not
-  the path the person views: work runs whichever branch is viewed.
+  the path the person views: work runs whichever branch is viewed. A
+  harness resuming tasks takes their calls from the path, which alone
+  answers them, but an ended record anywhere in the session closes a
+  task, and open work off the path is ended as lost by the resume
+  sweep, so the harness and a client agree.
 - **Listening**: a session with no run going, attached to a live
   harness, that has something open that may start a run: an open task,
   whose late result may, or an open watched source with consent. Other
@@ -568,7 +572,10 @@ the last cursor it took, and passes it as `from` to resume.
   source still holds, or is a cursor the source never issued (one kept
   across a restart of a source with no durable record), the source calls
   `Gap` and goes on from what it does hold, or from now. A gap's cursor
-  is the position after the last event lost. A reader that needs the
+  is the position after the last event lost, and MAY be empty: a source
+  that tells the gap before the events after it (a poll whose answer
+  carries both) passes no cursor, which those events carry instead, so
+  the harness never keeps a position past an event not yet handed over. A reader that needs the
   lost events reads the state some other way, usually through a tool.
 - **A position is kept even with no event.** A source that learns its
   position with nothing to deliver (a poll that found nothing) says it
@@ -628,8 +635,15 @@ The harness:
    the person left is the session's and is ended too;
 4. MUST NOT save a source's cursor past an event no run has taken: an
    event handed over and not taken when the process ends is delivered
-   again by the resumed watch, and its id deduplicates it. A harness
-   that keeps what it handed over durably (as a late result is, [The
+   again by the resumed watch. A cursor is saved only once the run that
+   took the event has recorded it as input, and a position (a gap's, or
+   one told with no event) never replaces the cursor of an event handed
+   over after it. Deduplication by id within a process's life is not
+   enough across a restart, where only the last event of a batch may
+   carry a cursor: the harness SHOULD seed what it has seen from the
+   record, the ids of the source's inputs already recorded, so a batch
+   replayed after a restart is not handled twice. A harness that keeps
+   what it handed over durably (as a late result is, [The
    record](#part-iii-delivery)) MAY save the cursor on hand-over
    instead.
 
@@ -966,7 +980,7 @@ session, and says listening only while attached to a live harness
 **A session format** SHOULD check that every input under a
 `source-event` trigger names a source open at that point, and that
 every run an event started is one its producer's record consented to.
-agentsession's checker is the test.
+No checker does yet; agentsession's is where one belongs.
 
 **A binding** MUST map the statuses and the completed-versus-failed
 rule without reinterpreting them. The MCP binding's test is the official
@@ -1046,8 +1060,9 @@ speaks.
   should mark work started on a branch other than the viewed one is
   open.
 - **Dropping queued events.** A person who drops the queue drops the
-  events in it with nothing redelivered; whether a source's dropped
-  events should move its cursor back is open.
+  events in it, and no run took them, so their cursor was never saved: a
+  restart delivers them again. Whether a drop should instead count as
+  taken, and save the cursor, is open.
 
 ## Changes since 0.4
 
@@ -1090,9 +1105,10 @@ subscription could start the next run:
 - Only a task's or a source's events may start runs; a call's own inbox
   writes no record and starts none. Every run nobody asked for comes
   from a declared producer; a front's caller is a person.
-- A source's cursor is not saved past an event no run took, and a
-  position it tells with no event (`EventPositioner`) is kept, so a
-  resume does not skip what happened while the session was down.
+- A source's cursor is not saved past an event no run took, nor before
+  the run has recorded it; a position it tells with no event
+  (`EventPositioner`) is kept, and a gap carries none; seen ids are
+  seeded from the record, so a resume neither skips nor repeats.
 - After an abort, an event's producer starts no run until a person's
   has run. A run an event starts carries its producer's context values.
 - An event from a watched source names its source's record
@@ -1103,7 +1119,8 @@ subscription could start the next run:
   is not idle, and one whose harness is gone is not listening.
 - MCP: `Remote.EventSource` and `SourceID`, so an MCP subscription is a
   source like any other, through the same inbox and records.
-- A session format's checker for the tracing rule; new open questions.
+- A session format's checker for the tracing rule (none exists yet); new
+  open questions. Open tasks: an ended record anywhere closes one.
 
 From a review of that edit (2026-12-08): a tool could grant itself
 consent through the context, a harness with no recorder acted on
