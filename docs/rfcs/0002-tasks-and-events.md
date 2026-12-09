@@ -817,10 +817,11 @@ Events:
 (polling `tasks/get`, `tasks/cancel`, `tasks/update`), sets `Mcp-Name`
 through `TaskHeaders`, and makes the remote's tools resume tasks
 (`Remote.ResumeTask`). For events it polls and takes webhooks
-(`EventLoop`, `NewWebhookReceiver`), and `Remote.EventSource(name,
-arguments)` wraps one subscription as an `EventSource`, whose `Watch`
-polls from the cursor the harness gives it and whose id is
-`EventKey`'s, with the server's name before it. A harness runs it as
+(`EventLoop`, `NewWebhookReceiver`), and `Remote.EventSource(loop)`
+wraps one subscription as an `EventSource`, whose `Watch` polls from
+the cursor the harness gives it, the last event of each poll carrying
+the poll's cursor. `SourceID(server, name, arguments)` is its records'
+id: `EventKey`'s, with the server's name before it. A harness runs it as
 any other source, through the same inbox, records and consent as a
 tool's events; it keeps no MCP-only path.
 
@@ -1002,8 +1003,8 @@ subscription could start the next run:
   (`source_id`).
 - Listening: what a client shows of what is open, and that a session
   that may start a run by itself is not idle.
-- MCP: `Remote.EventSource`, so an MCP subscription is a source like
-  any other, through the same inbox and records.
+- MCP: `Remote.EventSource` and `SourceID`, so an MCP subscription is a
+  source like any other, through the same inbox and records.
 
 ## Changes since 0.3
 
