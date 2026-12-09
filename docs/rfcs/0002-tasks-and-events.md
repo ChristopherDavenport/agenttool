@@ -34,10 +34,13 @@ handle signals its end, and a source writes to a sink.
 
 Both are declared in the session's record as they are set going: a
 task's started record beside its call, a watched source's started
-record when its watch starts, each saying who consented to its starting
-runs. What the session has in motion, and whether something may start a
-run while it is idle, is read from those records alone, by a client, a
-resumed session or a reader of the session long after.
+record when its watch starts, each carrying the consent the harness
+stamped on it. A run that no person asked for starts only for a
+producer so declared ([Who may start runs](#part-iii-delivery)), so
+what the session has in motion, and whether something may start a run
+while it is idle, is read from those records alone. A served front's
+caller (an A2A client, a control client) is not a producer: it is a
+principal the front authenticated, and its input is a person's.
 
 The task half follows MCP's Tasks extension (`io.modelcontextprotocol/tasks`,
 SEP-2663) and the event half follows MCP Events (`io.modelcontextprotocol/events`,
@@ -160,13 +163,17 @@ This RFC amends RFC 0001 in three places, listed in [Amendments to RFC
   reaches back that far, or never issued the cursor.
 - **Consent**: who allowed a producer's events to start runs
   ([Who may start runs](#part-iii-delivery)): the user's configuration,
-  a person's approval of the call, or a rule of the user's. It is
-  declared in the producer's started record.
-- **Open**: a task or a watched source whose latest record is a started
-  one.
-- **Listening**: a session with no run going that has something open
-  that may start a run: any open task, since its late result does, or
-  an open watched source with consent.
+  a person's approval of the call, or a rule of the user's. The harness
+  stamps it on the producer's started record; it is never the
+  producer's to say.
+- **Open**: work or a watched source whose latest record anywhere in
+  the session is a started one. It is read over the whole session, not
+  the path the person views: work runs whichever branch is viewed.
+- **Listening**: a session with no run going, attached to a live
+  harness, that has something open that may start a run: open work a
+  call started whose end the harness delivers as a late result (a task,
+  or a process or sub-agent written with the same record), or an open
+  watched source with consent.
 
 ## Which kind
 
@@ -269,21 +276,29 @@ a task) may write it too.
 
 **Consent.** A task's started record carries the consent its call had
 for the task's events to start runs ([Part III](#part-iii-delivery)),
-and none when the call had none. The harness decides it before the
-call runs and puts it on the call's context (`ContextWithConsent`); the
-owner, which gives the work the call's context values, writes it into
-every started record of the task, a rewrite for its `Ref` included.
-Consent says nothing of the late result, which may always start a run.
+and none when the call had none. The harness decides it before the call
+runs and stamps it on every started record it files for the call, a
+rewrite for the task's `Ref` included, replacing whatever the producer
+wrote there: as with an event's origin, consent is the harness's to
+say and never a tool's. A tool that writes a consent into its own
+record grants itself nothing. Consent says nothing of the late result,
+which may always start a run.
+
+Consent is a snapshot of the call's approval. A rule withdrawn, or a
+grant revoked, while the task runs does not withdraw it; the person
+withdraws it by cancelling the task. A resumed session holds it as
+recorded, a `rule:session` from the session before included.
 
 **What a client shows.** A client SHOULD list what is open, tasks and
 watched sources alike, apart from the conversation, where it stays in
 view whatever has scrolled: each with its kind, what started it (the
 call's tool, the source), when it started, and whether it may start a
-run, showing those that may not as quieter. A client MUST NOT show a
-session that is listening as idle: a run may start with nobody
-prompting it. Both are read from the records, never from the harness's
-memory, so a client attached to a session, or reading it later, shows
-the same.
+run, and its consent, showing those that may not as quieter. A client
+MUST NOT show a session that is listening as idle: a run may start with
+nobody prompting it. What is open is read from the records, never from
+the harness's memory, over the whole session. Whether it is listening
+needs a live harness besides: a client reading a session whose harness
+is gone shows what was open when the record stopped, never listening.
 
 ### Starting a task
 
@@ -421,9 +436,8 @@ When a call returns a result with a task, the harness:
 2. MUST make sure the started record is there: `Tasks.Start` wrote it
    for a task it started; for a task a tool handed back from elsewhere,
    a remote server's, the harness writes it on seeing the handle. Either
-   way it carries the call's consent, which the harness put on the
-   call's context before the call ran
-   ([The records](#the-records));
+   way the harness stamps the call's consent on it, decided before the
+   call ran ([The records](#the-records));
 3. MUST wait on `Done`, read `State`, write the ended record and deliver
    the late result: the whole result, its parts and not only its text,
    or the failure, or the cancellation, as an input that names the call
@@ -470,10 +484,10 @@ changes which calls are ambiguous:
 
 On resuming a session, the harness takes each started record with no
 ended record after it, the latest for each task, and hands it to the
-call's tool: `ResumeTaskOf(ctx, tool, started)`. The context carries
-the record's consent (`ContextWithConsent`), so the resumed task's
-events start runs as they did before, and its started record, written
-again, keeps it. The harness MUST NOT give a resumed task consent its
+call's tool: `ResumeTaskOf(ctx, tool, started)`. The harness keeps
+the record's consent for the call, so the resumed task's events start
+runs as they did before, and its started record, written again, is
+stamped with it. The harness MUST NOT give a resumed task consent its
 record does not carry.
 
 - A tool that finds the task again (`IsTaskResumer`) returns a handle,
@@ -570,13 +584,21 @@ beside no call.
   watch started, and its consent: the user's configuration when that
   is what names the source, and none for a source a project's
   configuration names. The id is stable for the same source across
-  restarts: the source's configuration, canonicalised (an MCP source's
-  server, event type and arguments however spelt).
+  restarts and derived from its configuration, canonicalised (an MCP
+  source's server, event type and arguments however spelt), but MUST
+  NOT carry the configuration's values verbatim: it reaches every
+  event's trigger and what the model reads, and arguments may hold what
+  the user would not show either. A hash of the canonical form does.
+  `Source` is what the user is shown, and says no more than the user's
+  configuration chose to.
 - The **ended record** has phase `ended`, kind `source`, the id, when
   the watch stopped, and a reason: `stopped` (the configuration dropped
-  it), `session closed`, `failed: <error>` for a source the harness gave
-  up on, and `lost: the session restarted` for one a resumed session
-  finds open.
+  it), `session closed`, `ended` for a source whose watch returned
+  saying it has no more, `failed: <error>` for a source the harness gave
+  up on (an error it will not retry, or retries it bounds), and `lost:
+  the session restarted` for one a resumed session finds open. A watch
+  that fails and is retried stays open; a harness that retries forever
+  never says `failed`, and a dead source reads as listening.
 
 The harness:
 
@@ -586,17 +608,28 @@ The harness:
    the same watch;
 2. MUST write the ended record when the watch stops for good, by any
    path, the session's close included;
-3. on resuming a session, MUST end each source record it finds open as
-   `lost: the session restarted`, then write a fresh started record for
-   each source its configuration names now. A source the configuration
-   no longer names stays ended, and one it newly names is started, so
-   the record says what the session listens to from here, and what it
-   listened to before.
+3. on resuming a session, MUST end each source record it finds open
+   anywhere in the session as `lost: the session restarted`, in one
+   sweep, before it watches any source, then write a fresh started
+   record for each source its configuration names now. A source the
+   configuration no longer names stays ended, and one it newly names is
+   started, so the record says what the session listens to from here,
+   and what it listened to before. A record that was open on a branch
+   the person left is the session's and is ended too;
+4. MUST NOT save a source's cursor past an event no run has taken: an
+   event handed over and not taken when the process ends is delivered
+   again by the resumed watch, and its id deduplicates it. A harness
+   that keeps what it handed over durably (as a late result is, [The
+   record](#part-iii-delivery)) MAY save the cursor on hand-over
+   instead.
 
-An emitting call writes no record of its own. A call's inbox lives while
-the call runs, inside a run, and a task's inbox while the task does, so
-the call's row and the task's started record already say it is
-there.
+An emitting call writes no record of its own, and so its own inbox's
+events MUST NOT start a run: they join the run in flight, or wait for
+the next run something else starts. Only a task's or a watched
+source's events may start runs, since only those producers are
+declared. A call's inbox lives while the call runs, and a task's while
+the task does, so the call's row and the task's started record already
+say each is there.
 
 ### Emitting from a tool
 
@@ -667,7 +700,11 @@ For each producer, the harness:
    own effects set it. A rate limit only slows such a loop, and
    deduplication by content both misses a loop whose output differs and
    drops a real event that repeats one;
-6. MUST tell the user of a gap.
+6. MUST tell the user of a gap;
+7. after the user aborts a run an event started, SHOULD let that
+   producer start no run until one a person starts has run: the person
+   who stopped the run means the work it was doing, and the next event
+   would undo the abort. Its events wait as follow-ups.
 
 ## Part III: Delivery
 
@@ -710,15 +747,32 @@ unasked is the user's choice, but not an approval of the call; whether
 it is consent is open. Consent is the call's, kept with it: on a
 resumed session it holds as recorded, and is not asked again.
 
-**Consent is declared.** A harness MUST record consent in the producer's
+**Consent is declared.** A harness MUST stamp consent on the producer's
 started record ([The records](#the-records), [A source's
 records](#a-sources-records)) before the producer's first event can
-start a run, and MUST decide whether an event may start a run from that
-record's consent alone, never from a fact it keeps only in memory. The
-consent says who gave it: `config` for the user's configuration,
-`person` for a person's approval of the call, and `rule:` with the
-rule's source for a rule of the user's. A record with no consent is a
-producer whose events wait for a run something else starts.
+start a run. The consent it acts on for a producer MUST be the consent
+of the latest started record it wrote for that producer, and none when
+it wrote none: a harness with no record to write (no recorder) starts
+no run for any producer. The consent says who gave it: `config` for the
+user's configuration, `person` for a person's approval of the call, and
+`rule:` with the rule's source for a rule of the user's; a harness
+refuses any other value. A record with no consent is a producer whose
+events wait for a run something else starts.
+
+**Every run nobody asked for is declared.** A harness MUST NOT start a
+run on input no person gave unless the input comes from a producer with
+an open started record: a task's late result (its task's record), or an
+event of a task or a watched source whose record carries consent. A
+path that hands a session late input any other way (a host's own
+delivery, a sub-agent run detached without a task) either becomes a
+task, so its record is written, or queues its input for the next run
+something else starts. A served front's caller is a principal and not a
+producer ([Summary](#summary)); its input is a person's.
+
+**The context of a run an event starts.** It carries the values the
+harness gave the producer when it set it going (the watch's context for
+a source, the call's for a task's work), never those of whatever run
+happened to come before, nor none at all.
 
 No producer can grant itself the right: not a tool for its inbox, not a
 project's MCP server for its events, and not a call the harness ran
@@ -748,9 +802,12 @@ source, the source, its event's id as ref, its type, and beside them
 the id of the source's started record (`source_id`). Every event's
 input thus names what declared its producer: the task's started record,
 by its call and task; the source's, by its id; or, for a call's own
-inbox, the call, which was running. A reader that finds an event whose
-producer was not declared, or was already ended, has found a harness
-that broke [Tracing an event](#tracing-an-event).
+inbox, the call, which was running. A reader that finds an event under
+a `source-event` trigger whose source was not open at that point, or a
+run started by an event whose producer's record carried no consent, has
+found a harness that broke [Tracing an event](#tracing-an-event). An
+event recorded before this draft, under the earlier `mcp-event`
+trigger, names no record and is not held to it.
 
 ## Part IV: Bindings
 
@@ -766,7 +823,7 @@ that broke [Tracing an event](#tracing-an-event).
 | the task the work runs under | `TaskIDFrom` |
 | why a task was cancelled | `ContextWithCancelReason` |
 | the records | `Background` (`Ref` and `Consent` on a started record, `Source` on a source's), `BackgroundKindTask`, `BackgroundKindSource` |
-| consent | `Consent` (`ConsentConfig`, `ConsentPerson`, `ConsentRule`); on the call's context: `ContextWithConsent`, `ConsentFrom`; `BackgroundStart` and `SetTaskRef` write it |
+| consent | `Background.Consent`, `ConsentConfig`, `ConsentPerson`, `ConsentRule`, `ValidConsent`; stamped by the harness's recorder on the records it files, never read from a tool's context |
 | a source's records | `SourceStart`, `SourceEnd`, written through the session's recorder, beside no call |
 | finding a task again | `TaskResumer` (`ResumeTask(ctx, started Background)`), `IsTaskResumer`, `ResumeTaskOf`, `WithTaskResumer`; `Wrap` and `Follow` forward it |
 | in-process task owner | `LocalTasks` (`Start`, `Get`, `Forget`, `AskThroughTask`, `KeepOutput`, `TTL`) |
@@ -821,7 +878,8 @@ through `TaskHeaders`, and makes the remote's tools resume tasks
 wraps one subscription as an `EventSource`, whose `Watch` polls from
 the cursor the harness gives it, the last event of each poll carrying
 the poll's cursor. `SourceID(server, name, arguments)` is its records'
-id: `EventKey`'s, with the server's name before it. A harness runs it as
+id: the server and the event type, and a hash of the canonical
+arguments. A harness runs it as
 any other source, through the same inbox, records and consent as a
 tool's events; it keeps no MCP-only path.
 
@@ -891,8 +949,14 @@ Part II's "A source's records", "Tracing an event" and "The harness's
 part", and Part III.
 
 **A client** that shows a session MUST NOT show it as idle while it is
-listening, and reads what is open from the records alone ([The
-records](#the-records), What a client shows).
+listening, reads what is open from the records alone over the whole
+session, and says listening only while attached to a live harness
+([The records](#the-records), What a client shows).
+
+**A session format** SHOULD check that every input under a
+`source-event` trigger names a source open at that point, and that
+every run an event started is one its producer's record consented to.
+agentsession's checker is the test.
 
 **A binding** MUST map the statuses and the completed-versus-failed
 rule without reinterpreting them. The MCP binding's test is the official
@@ -962,6 +1026,18 @@ speaks.
   MCP's emit buffer also bounds by age.
 - **The client scenarios.** The client half has not been run against
   the conformance suite's client scenarios.
+- **A remote executor's consent.** A task a remote executor runs is
+  recorded by the session's harness, which stamps consent; whether the
+  executor may hold work that starts runs on its own side is open.
+- **Fronts.** A served front's caller is treated as a person. Whether a
+  front should declare a long-lived caller (a peer that will call back)
+  as a source is open.
+- **Branches.** Open is read over the whole session; whether a client
+  should mark work started on a branch other than the viewed one is
+  open.
+- **Dropping queued events.** A person who drops the queue drops the
+  events in it with nothing redelivered; whether a source's dropped
+  events should move its cursor back is open.
 
 ## Changes since 0.4
 
@@ -993,18 +1069,35 @@ it, ran MCP events on a path of their own that wrote no record of the
 subscription, and its client drew a session as idle while a task or a
 subscription could start the next run:
 
-- Consent is declared: in the started record (`Consent`), put on the
-  call's context before it runs, and read back on resume. A harness
-  decides from the record, never from memory.
+- Consent is declared: stamped by the harness on the started record
+  (`Consent`), replacing what a producer wrote, read back on resume, and
+  none when no record was written. A snapshot of the approval.
 - A watched source has records: `Background` of kind `source`, the
-  session's, started before its first event, ended by any path, ended as
-  lost and started again on resume. An emitting call writes none.
+  session's, started before its first event, ended by any path (with the
+  reasons named, `ended` and a bounded `failed` among them), ended as
+  lost in one sweep over the whole session before any watch on resume.
+  Its id hashes its configuration.
+- Only a task's or a source's events may start runs; a call's own inbox
+  writes no record and starts none. Every run nobody asked for comes
+  from a declared producer; a front's caller is a person.
+- A source's cursor is not saved past an event no run took.
+- After an abort, an event's producer starts no run until a person's
+  has run. A run an event starts carries its producer's context values.
 - An event from a watched source names its source's record
-  (`source_id`).
-- Listening: what a client shows of what is open, and that a session
-  that may start a run by itself is not idle.
+  (`source_id`); the tracing rule applies to `source-event` inputs, not
+  older ones.
+- Listening: what a client shows of what is open, read over the whole
+  session, with its consent; a session that may start a run by itself
+  is not idle, and one whose harness is gone is not listening.
 - MCP: `Remote.EventSource` and `SourceID`, so an MCP subscription is a
   source like any other, through the same inbox and records.
+- A session format's checker for the tracing rule; new open questions.
+
+From a review of that edit (2026-12-08): a tool could grant itself
+consent through the context, a harness with no recorder acted on
+consent no record carried, a call's own inbox could start a run, several
+paths started runs with no declared producer, and the harness and the
+client read "open" over different scopes.
 
 ## Changes since 0.3
 
