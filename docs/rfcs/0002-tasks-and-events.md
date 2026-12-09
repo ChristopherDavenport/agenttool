@@ -568,6 +568,14 @@ the last cursor it took, and passes it as `from` to resume.
   `Gap` and goes on from what it does hold, or from now. A gap's cursor
   is the position after the last event lost. A reader that needs the
   lost events reads the state some other way, usually through a tool.
+- **A position is kept even with no event.** A source that learns its
+  position with nothing to deliver (a poll that found nothing) says it
+  to a sink that takes it (`EventPositioner`, optional), and the harness
+  keeps it as it keeps a taken event's cursor. Otherwise a watch resumed
+  after a restart starts from a later "now", and what happened between
+  is lost without a gap to say so. The harness never keeps a position
+  past an event it handed over and no run has taken ([A source's
+  records](#a-sources-records), step 4).
 - **A watched source's lifetime is the harness's.** It runs while its
   context does.
 
@@ -829,7 +837,7 @@ trigger, names no record and is not held to it.
 | in-process task owner | `LocalTasks` (`Start`, `Get`, `Forget`, `AskThroughTask`, `KeepOutput`, `TTL`) |
 | lost, unreachable | `ErrTaskLost`, `ErrTaskDetached` |
 | an event, its cause | `EventOccurrence` (`Cause`) |
-| a watched source, a sink | `EventSource`, `EventSink` |
+| a watched source, a sink | `EventSource`, `EventSink`; optional `EventPositioner` |
 | the harness's inbox | `EventSink` on the context: `ContextWithEvents`, `EventsFrom` |
 | in-process source and sink | `LocalEvents` (`Keep`) |
 
@@ -1080,7 +1088,9 @@ subscription could start the next run:
 - Only a task's or a source's events may start runs; a call's own inbox
   writes no record and starts none. Every run nobody asked for comes
   from a declared producer; a front's caller is a person.
-- A source's cursor is not saved past an event no run took.
+- A source's cursor is not saved past an event no run took, and a
+  position it tells with no event (`EventPositioner`) is kept, so a
+  resume does not skip what happened while the session was down.
 - After an abort, an event's producer starts no run until a person's
   has run. A run an event starts carries its producer's context values.
 - An event from a watched source names its source's record
