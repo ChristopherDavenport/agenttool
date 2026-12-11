@@ -9,9 +9,9 @@ import (
 
 // Wrap returns a tool that runs exec in place of t.Execute and is t in
 // every other way: its name, description and parameters, and every
-// property t declares, strict, sequential, barrier, resource, annotations,
-// confined, replay, facts, flow and closer, reported exactly as t reports
-// them. It is how a policy that grants on use, a decorator that
+// property t declares, strict, sequential, barrier, resource, the
+// resource of a call, annotations, confined, replay, facts, flow and
+// closer, reported exactly as t reports them. It is how a policy that grants on use, a decorator that
 // records, or a proxy that audits stands in for a tool without changing
 // what the executor and a policy layer learn about it.
 //
@@ -102,6 +102,17 @@ func (w *wrapped) Resource() string {
 	return r.Resource()
 }
 
+// CallResource forwards what the tool names for the call, as Resource
+// forwards what it declares: [ResourceOfCall] applies the rules, and
+// the fall back to the tool's resource, to the wrapper as to the tool.
+func (w *wrapped) CallResource(args json.RawMessage) string {
+	c, ok := w.Tool.(CallResource)
+	if !ok {
+		return ""
+	}
+	return c.CallResource(args)
+}
+
 func (w *wrapped) Confined(ctx context.Context, args json.RawMessage) (bool, string) {
 	return ConfinedBy(ctx, w.Tool, args)
 }
@@ -153,21 +164,23 @@ type wrappedCloser struct {
 func (w *wrappedCloser) Close() error { return w.closer.Close() }
 
 var (
-	_ Tool        = (*wrapped)(nil)
-	_ Strict      = (*wrapped)(nil)
-	_ Sequential  = (*wrapped)(nil)
-	_ Barrier     = (*wrapped)(nil)
-	_ Resource    = (*wrapped)(nil)
-	_ Annotated   = (*wrapped)(nil)
-	_ Confined    = (*wrapped)(nil)
-	_ Replayable  = (*wrapped)(nil)
-	_ TaskResumer = (*wrapped)(nil)
-	_ Factual     = (*wrapped)(nil)
-	_ Flowing     = (*wrapped)(nil)
-	_ Factual     = (*followed)(nil)
-	_ Flowing     = (*followed)(nil)
-	_ Tool        = (*wrappedCloser)(nil)
-	_ io.Closer   = (*wrappedCloser)(nil)
+	_ Tool         = (*wrapped)(nil)
+	_ Strict       = (*wrapped)(nil)
+	_ Sequential   = (*wrapped)(nil)
+	_ Barrier      = (*wrapped)(nil)
+	_ Resource     = (*wrapped)(nil)
+	_ CallResource = (*wrapped)(nil)
+	_ CallResource = (*followed)(nil)
+	_ Annotated    = (*wrapped)(nil)
+	_ Confined     = (*wrapped)(nil)
+	_ Replayable   = (*wrapped)(nil)
+	_ TaskResumer  = (*wrapped)(nil)
+	_ Factual      = (*wrapped)(nil)
+	_ Flowing      = (*wrapped)(nil)
+	_ Factual      = (*followed)(nil)
+	_ Flowing      = (*followed)(nil)
+	_ Tool         = (*wrappedCloser)(nil)
+	_ io.Closer    = (*wrappedCloser)(nil)
 )
 
 // Follow returns a tool that stands in for whichever tool current
@@ -237,6 +250,14 @@ func (f *followed) Resource() string {
 		return ""
 	}
 	return r.Resource()
+}
+
+func (f *followed) CallResource(args json.RawMessage) string {
+	c, ok := f.current().(CallResource)
+	if !ok {
+		return ""
+	}
+	return c.CallResource(args)
 }
 
 func (f *followed) Confined(ctx context.Context, args json.RawMessage) (bool, string) {

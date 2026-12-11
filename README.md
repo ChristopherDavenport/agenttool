@@ -75,7 +75,8 @@ Optional interfaces refine a tool. `Sequential` forces a batch
 containing it to run one call at a time, `Barrier` runs each of its
 calls alone in its place while the calls on either side overlap, and
 `Resource` serialises only the calls that touch one piece of shared
-state; `Annotated` carries
+state, which `CallResource` names for each call from its arguments;
+`Annotated` carries
 MCP's behavioural hints for a policy layer to read; `Confined` says
 whether a call will run in a sandbox and by what, so a shared
 permission preset can ask about the calls that leave one without
@@ -86,8 +87,8 @@ the arguments it would run with; `Flowing` says whether its output is
 untrusted or private and whether a call sends data out, and through
 which arguments, which is what a defence against prompt injection
 decides on; and `io.Closer` releases what the tool owns.
-`WithSequential()`, `WithBarrier()`, `WithResource()`, `WithAnnotations()`,
-`WithStrict()`, `WithConfined()`, `WithReplay()`, `WithFacts()`,
+`WithSequential()`, `WithBarrier()`, `WithResource()`,
+`WithCallResource()`, `WithAnnotations()`, `WithStrict()`, `WithConfined()`, `WithReplay()`, `WithFacts()`,
 `WithFlow()` and `WithCloser()` set them on a tool from `New` or `NewFunc`. Embedding such a tool in a struct to add a
 method compiles and silently drops the rest, so a tool built here gains
 a property through its option.
@@ -393,6 +394,33 @@ and the tool that restarts that shell stay apart, and
 tool, since MCP has no field for one; a tool served by `mcpserver`
 brings its own. Whether the second call waits or
 is refused stays the tool's choice.
+
+A tool that reaches many independent things names the state each call
+touches instead, from the call's arguments:
+
+```go
+var Send = agenttool.New("send", "Send a message to a conversation", send,
+	agenttool.WithCallResource(func(args json.RawMessage) string {
+		var a struct {
+			To string `json:"to"`
+		}
+		if json.Unmarshal(args, &a) != nil || a.To == "" {
+			return ""
+		}
+		return "conversation:" + a.To
+	}))
+```
+
+Two messages to one conversation in one batch then run in the order the
+model wrote them, and a message to another conversation runs alongside.
+The names are one set with `Resource`'s, so a call and a tool that name
+the same state share it, and a call the function names nothing for has
+the tool's `WithResource`, if any. The function runs before the call is
+decided or run, on arguments nothing has validated yet, so it is cheap,
+acts on nothing and returns `""` for what it cannot read.
+`ResourceOfCall(t, args)` reads it. It does not cross MCP, which has no
+place for a name that depends on the call: a served tool brings its
+`Resource` alone.
 
 A shell command that may touch anything, and should not make the reads
 around it wait on each other, is a barrier:

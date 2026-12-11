@@ -2,6 +2,7 @@ package agenttool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -621,5 +622,174 @@ func TestExecuteOnStartRefusesTheJob(t *testing.T) {
 	var pe *PanicError
 	if errs[0] == nil || errors.As(errs[0], &pe) || !strings.Contains(errs[0].Error(), "OnStart") || ran.Load() != 0 {
 		t.Errorf("err = %v, ran = %d; want an OnStart error that is not the tool's panic", errs[0], ran.Load())
+	}
+}
+
+// sendArgs are the arguments of a tool that reaches one of several
+// conversations, and conversationOf names the one a call touches, as a
+// [CallResource] does: nothing for a call that names no conversation
+// and for arguments it cannot read.
+type sendArgs struct {
+	To   string `json:"to"`
+	Text string `json:"text"`
+}
+
+func conversationOf(raw json.RawMessage) string {
+	var a sendArgs
+	if json.Unmarshal(raw, &a) != nil || a.To == "" {
+		return ""
+	}
+	return "conversation:" + a.To
+}
+
+// TestExecuteCallResourceGrouping pins the chains of a batch whose
+// tools name the state each call touches: the name is the call's, a
+// call that names none has the tool's resource, the names are one set
+// with [Resource]'s, and a serial batch ignores them as it does those.
+func TestExecuteCallResourceGrouping(t *testing.T) {
+	run := func(context.Context, sendArgs) (string, error) { return "", nil }
+	send := New("send", "", run, WithCallResource(conversationOf))
+	tell := NewFunc("tell", "", nil, func(context.Context, Call) (Result, error) { return Result{}, nil }, WithCallResource(conversationOf))
+	fixed := New("fixed", "", run, WithResource("conversation:a"))
+	shell := New("shell", "", run, WithResource("shell:session"))
+	both := New("both", "", run, WithResource("shell:session"), WithCallResource(conversationOf))
+	serial := New("serial", "", run, WithSequential(), WithResource("shell:session"), WithCallResource(conversationOf))
+	barrier := New("barrier", "", run, WithBarrier(), WithResource("shell:session"), WithCallResource(conversationOf))
+	wrapper := Wrap(send, send.Execute)
+	follower := Follow(func() Tool { return send })
+	embedded := struct{ Tool }{send}
+
+	type call struct {
+		tool Tool
+		args string
+	}
+	a, b, nothing, unreadable := `{"to":"a"}`, `{"to":"b"}`, `{}`, `{"to":`
+	cases := []struct {
+		name  string
+		exec  Executor
+		calls []call
+		want  [][]int
+	}{
+		{"one tool, two states", Executor{}, []call{{send, a}, {send, b}, {send, a}}, [][]int{{0, 2}, {1}}},
+		{"a call that names nothing is a chain of its own", Executor{}, []call{{send, a}, {send, nothing}, {send, nothing}, {send, a}}, [][]int{{0, 3}, {1}, {2}}},
+		{"arguments it cannot read name nothing", Executor{}, []call{{send, a}, {send, unreadable}, {send, a}}, [][]int{{0, 2}, {1}}},
+		{"two tools, one state", Executor{}, []call{{send, a}, {tell, a}, {tell, b}}, [][]int{{0, 1}, {2}}},
+		{"a call's state and a tool's resource are one set of names", Executor{}, []call{{send, a}, {fixed, nothing}, {send, b}}, [][]int{{0, 1}, {2}}},
+		{"a call that names nothing has the tool's resource", Executor{}, []call{{both, nothing}, {shell, nothing}, {both, a}, {send, a}}, [][]int{{0, 1}, {2, 3}}},
+		{"through Wrap and Follow", Executor{}, []call{{wrapper, a}, {follower, b}, {send, a}, {send, b}}, [][]int{{0, 2}, {1, 3}}},
+		{"an embedding drops it", Executor{}, []call{{embedded, a}, {send, a}}, [][]int{{0}, {1}}},
+		{"a bound above one keeps the chains", Executor{MaxParallel: 2}, []call{{send, a}, {send, b}, {send, a}}, [][]int{{0, 2}, {1}}},
+		{"Sequential is one chain", Executor{Sequential: true}, []call{{send, a}, {send, b}, {send, a}}, [][]int{{0, 1, 2}}},
+		{"a bound of one is one chain", Executor{MaxParallel: 1}, []call{{send, a}, {send, b}, {send, a}}, [][]int{{0, 1, 2}}},
+		{"a sequential tool is one chain", Executor{}, []call{{send, a}, {serial, b}, {send, a}}, [][]int{{0, 1, 2}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := make([]Job, len(tc.calls))
+			for i, c := range tc.calls {
+				jobs[i] = Job{Tool: c.tool, Call: Call{ID: fmt.Sprint(i), Args: json.RawMessage(c.args)}}
+			}
+			if got := tc.exec.Chains(jobs); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("chains = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	reads := []struct {
+		name string
+		tool Tool
+		args string
+		want string
+	}{
+		{"the call's state", send, a, "conversation:a"},
+		{"a call that names nothing", send, nothing, ""},
+		{"arguments it cannot read", send, unreadable, ""},
+		{"no arguments at all", send, "", ""},
+		{"the call's state over the tool's resource", both, a, "conversation:a"},
+		{"the tool's resource for a call that names nothing", both, nothing, "shell:session"},
+		{"a tool with a resource alone", shell, a, "shell:session"},
+		{"a sequential tool", serial, a, ""},
+		{"a sequential tool, a call that names nothing", serial, nothing, ""},
+		{"a barrier", barrier, a, ""},
+		{"a barrier, a call that names nothing", barrier, nothing, ""},
+		{"through Wrap", wrapper, a, "conversation:a"},
+		{"through Follow", follower, a, "conversation:a"},
+		{"an embedding", embedded, a, ""},
+	}
+	for _, tc := range reads {
+		if got := ResourceOfCall(tc.tool, json.RawMessage(tc.args)); got != tc.want {
+			t.Errorf("ResourceOfCall(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestExecuteCallResourceChains runs such a batch: the calls for one
+// conversation run one after the other in the model's order, and a call
+// for another conversation runs alongside them rather than behind them.
+func TestExecuteCallResourceChains(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string][]string{}
+	running := map[string]int{}
+	bRunning := make(chan struct{})
+	aDone := make(chan struct{})
+	// wait fails a call rather than hanging the test when what it waits
+	// for never comes, which is what an executor that put the two
+	// conversations in one chain would bring about. The bound decides
+	// nothing under an executor that is right.
+	wait := func(ch <-chan struct{}, what string) error {
+		select {
+		case <-ch:
+			return nil
+		case <-time.After(10 * time.Second):
+			return errors.New(what + " never happened")
+		}
+	}
+	send := New("send", "", func(_ context.Context, a sendArgs) (string, error) {
+		mu.Lock()
+		running[a.To]++
+		if running[a.To] > 1 {
+			t.Errorf("two calls for %s ran at once", a.To)
+		}
+		mu.Unlock()
+		switch {
+		case a.To == "b":
+			// b's call is held until a's last call has ended, so it
+			// overlaps the whole of a's chain.
+			close(bRunning)
+			if err := wait(aDone, "the last call for a ending"); err != nil {
+				return "", err
+			}
+		case a.Text == "one":
+			// a's first call ends only once b's is running, so b's
+			// was not queued behind a's chain.
+			if err := wait(bRunning, "the call for b starting"); err != nil {
+				return "", err
+			}
+		}
+		mu.Lock()
+		got[a.To] = append(got[a.To], a.Text)
+		running[a.To]--
+		mu.Unlock()
+		if a.Text == "three" {
+			close(aDone)
+		}
+		return "", nil
+	}, WithCallResource(conversationOf))
+	call := func(to, text string) Job {
+		return Job{Tool: send, Call: Call{ID: to + text, Args: json.RawMessage(`{"to":"` + to + `","text":"` + text + `"}`)}}
+	}
+	_, errs := Executor{}.Results(context.Background(), []Job{call("a", "one"), call("b", "x"), call("a", "two"), call("a", "three")})
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("job %d: %v", i, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if s := strings.Join(got["a"], " "); s != "one two three" {
+		t.Errorf("the calls for a ran as %q, want the model's order", s)
+	}
+	if s := strings.Join(got["b"], " "); s != "x" {
+		t.Errorf("the call for b ran as %q, want it once", s)
 	}
 }

@@ -83,9 +83,11 @@ type Executor struct {
 // finds its [Call] on the context with [CallFrom], and [Executor.Recorder]
 // on it with [RecorderFrom].
 //
-// Jobs whose tools name the same [Resource] run one after the other in
-// the model's order and alongside the rest of the batch; jobs that name
-// none run in parallel up to MaxParallel. A [Barrier] job runs alone in
+// Jobs that name the same shared state, each as [ResourceOfCall] reads
+// it, the tool's [Resource] or what its [CallResource] names for the
+// call, run one after the other in the model's order and alongside the
+// rest of the batch; jobs that name none run in parallel up to
+// MaxParallel. A [Barrier] job runs alone in
 // its place: after every job before it has completed and its final
 // event been taken, and before any job after it starts, so the batch
 // runs as segments in order, each barrier one, and the jobs between
@@ -216,10 +218,10 @@ func (e Executor) Execute(ctx context.Context, jobs []Job) iter.Seq[Event] {
 // consumer has taken its final event; chains run alongside each other,
 // within MaxParallel. A serial batch, from [Executor.Sequential], a
 // [Sequential] tool or a MaxParallel of one, is one chain of every job
-// in order. Otherwise the jobs whose tools name one [Resource] form a
-// chain, placed where its first job is, and every other job, one with a
-// nil tool included, is a chain of its own. A batch of no jobs has no
-// chains.
+// in order. Otherwise the jobs that name one resource, each as
+// [ResourceOfCall] reads it, form a chain, placed where its first job
+// is, and every other job, one with a nil tool included, is a chain of
+// its own. A batch of no jobs has no chains.
 //
 // It is the grouping Execute uses, exposed so that a harness which
 // must know the job before a given one in its chain, to wait for that
@@ -369,9 +371,9 @@ func start(ctx context.Context, onStart func(context.Context, Job) error, job Jo
 }
 
 // chainsOf groups the jobs of a batch into the sequences that must run
-// one after the other: every job when the batch is serial, the jobs of
-// each [Resource] together, and a chain of its own for every job that
-// names no resource. Order inside a chain is the model's, which is what
+// one after the other: every job when the batch is serial, the jobs
+// that name one resource together, each as [ResourceOfCall] reads it,
+// and a chain of its own for every job that names no resource. Order inside a chain is the model's, which is what
 // a tool that owns state is told it can rely on.
 func chainsOf(jobs []Job, limit int) [][]int {
 	all := make([]int, len(jobs))
@@ -418,15 +420,16 @@ func segmentsOf(jobs []Job, limit int) [][]int {
 }
 
 // chainsIn groups the jobs of one segment, idx, into chains as
-// [chainsOf] groups a parallel batch: a [Resource]'s jobs together in
-// the model's order, every other job alone.
+// [chainsOf] groups a parallel batch: the jobs that name one resource,
+// each as [ResourceOfCall] reads it, together in the model's order,
+// every other job alone.
 func chainsIn(jobs []Job, idx []int) [][]int {
 	chains := make([][]int, 0, len(idx))
 	byResource := make(map[string]int) // resource -> index in chains
 	for _, i := range idx {
 		res := ""
 		if jobs[i].Tool != nil {
-			res = ResourceOf(jobs[i].Tool)
+			res = ResourceOfCall(jobs[i].Tool, jobs[i].Call.Args)
 		}
 		if res == "" {
 			chains = append(chains, []int{i})

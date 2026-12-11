@@ -41,10 +41,11 @@ import (
 // Tool is something the model can call. Name and Parameters become the
 // function tool on the request; Execute runs one call. Everything else
 // a tool declares is an optional interface, [Strict], [Sequential],
-// [Barrier], [Resource], [Annotated], [Confined], [Replayable], [Factual] and
-// [io.Closer], found by type assertion; a struct that embeds Tool
-// forwards these four methods alone and drops all of those, so a tool
-// that stands in for another is built with [Wrap].
+// [Barrier], [Resource], [CallResource], [Annotated], [Confined],
+// [Replayable], [Factual] and [io.Closer], found by type assertion; a
+// struct that embeds Tool forwards these four methods alone and drops
+// all of those, so a tool that stands in for another is built with
+// [Wrap].
 type Tool interface {
 	Name() string
 	Description() string
@@ -283,6 +284,38 @@ type Sequential interface {
 // usually wants the model to see.
 type Resource interface {
 	Resource() string
+}
+
+// CallResource is implemented by a tool whose shared state depends on
+// the call, naming the state each call touches from its arguments. It
+// is for one tool that reaches many independent things, a conversation
+// with one of several agents, one shell among several: [Resource] names
+// one state for every call of the tool, and would run two calls that
+// have nothing to do with each other one after the other.
+//
+// The name has the form and the meaning [Resource] gives one, and the
+// two are one set of names: [Executor] runs the calls of a batch that
+// name the same state one after the other, in the model's order,
+// whichever tools they are calls of and whichever of the two named it,
+// and everything else alongside. A call it returns "" for names no
+// state of its own and has the tool's [Resource], if it declares one.
+// The scope is one batch, and a tool that reports [Sequential] or
+// [Barrier] names nothing, as for [Resource]; [ResourceOfCall] is the
+// reading that applies all of it.
+//
+// It is called before the call is decided or run, with the arguments
+// as the model wrote them, which may not have been validated, and more
+// than once for one call, since a harness that reads [Executor.Chains]
+// and the executor that runs the batch each ask. So it must be cheap,
+// act on nothing, answer the same for the same arguments, and answer ""
+// for arguments it cannot read: the call then fails on its own when it
+// runs.
+//
+// MCP has no place for it: a name that depends on the call cannot be a
+// member of a tool's definition, so a tool served by mcpserver crosses
+// with its [Resource] alone.
+type CallResource interface {
+	CallResource(args json.RawMessage) string
 }
 
 // Barrier is implemented by a tool whose calls must not overlap any
@@ -614,6 +647,25 @@ func ResourceOf(t Tool) string {
 	return r.Resource()
 }
 
+// ResourceOfCall returns the shared state a call of t with args
+// touches, or "" when it names none: what t's [CallResource] names for
+// the call, and what [ResourceOf] returns for t when t has none or it
+// names nothing for this call. As there, a [Sequential] tool and a
+// [Barrier] tool report "" whatever they say. It is what [Executor]
+// chains a batch by, and what a caller scheduling by resource asks for
+// each call.
+func ResourceOfCall(t Tool, args json.RawMessage) string {
+	if IsSequential(t) || IsBarrier(t) {
+		return ""
+	}
+	if c, ok := t.(CallResource); ok {
+		if r := c.CallResource(args); r != "" {
+			return r
+		}
+	}
+	return ResourceOf(t)
+}
+
 // NoArgsSchema is the parameters schema of a tool that takes no
 // arguments, and what [Definition] serves for a nil Parameters, so
 // "no arguments" is one definition however the tool was built: it is
@@ -738,8 +790,9 @@ func (s Set) Validate() error {
 // raw call: the untyped counterpart of [New] for tools whose schema
 // comes from elsewhere, such as a remote server. parameters is served
 // verbatim and never validated; nil means the tool takes no arguments.
-// [WithStrict], [WithSequential], [WithBarrier], [WithResource], [WithAnnotations],
-// [WithConfined], [WithReplay], [WithFacts], [WithFlow] and [WithCloser] apply; the
+// [WithStrict], [WithSequential], [WithBarrier], [WithResource],
+// [WithCallResource], [WithAnnotations], [WithConfined], [WithReplay],
+// [WithFacts], [WithFlow] and [WithCloser] apply; the
 // options that shape a reflected schema do not. A nil fn panics here,
 // like a bad schema in [New].
 func NewFunc(name, description string, parameters json.RawMessage, fn func(ctx context.Context, call Call) (Result, error), opts ...Option) Tool {
@@ -750,7 +803,7 @@ func NewFunc(name, description string, parameters json.RawMessage, fn func(ctx c
 	for _, opt := range opts {
 		opt(&o)
 	}
-	f := &funcTool{name: name, description: description, schema: parameters, fn: fn, strict: o.strict, sequential: o.sequential, barrier: o.barrier, resource: o.resource, annotations: o.annotations, confined: o.confined, replay: o.replay, resume: o.resume, facts: o.facts, flow: o.flow}
+	f := &funcTool{name: name, description: description, schema: parameters, fn: fn, strict: o.strict, sequential: o.sequential, barrier: o.barrier, resource: o.resource, callRes: o.callResource, annotations: o.annotations, confined: o.confined, replay: o.replay, resume: o.resume, facts: o.facts, flow: o.flow}
 	if o.closer != nil {
 		return &funcToolCloser{funcTool: f, close: o.closer}
 	}
@@ -772,6 +825,20 @@ type funcTool struct {
 	resume      func(ctx context.Context, started Background) (Task, error)
 	facts       func(ctx context.Context, args json.RawMessage) (Facts, error)
 	flow        *Flow
+	callRes     func(args json.RawMessage) string
+}
+
+func (f *funcTool) CallResource(args json.RawMessage) string {
+	return callResourceBy(f.callRes, args)
+}
+
+// callResourceBy is the state fn names for a call with args, and none
+// for a tool built without [WithCallResource].
+func callResourceBy(fn func(json.RawMessage) string, args json.RawMessage) string {
+	if fn == nil {
+		return ""
+	}
+	return fn(args)
 }
 
 func (f *funcTool) Name() string                { return f.name }

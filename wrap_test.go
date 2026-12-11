@@ -31,6 +31,12 @@ func (*everythingTool) Strict() bool     { return true }
 func (*everythingTool) Sequential() bool { return false }
 func (*everythingTool) Barrier() bool    { return false }
 func (*everythingTool) Resource() string { return "shell:session" }
+func (*everythingTool) CallResource(args json.RawMessage) string {
+	if string(args) == `{"sandbox":true}` {
+		return "container:47"
+	}
+	return ""
+}
 func (*everythingTool) Annotations() Annotations {
 	return Annotations{Title: "All", ReadOnly: true, Idempotent: true}
 }
@@ -65,25 +71,27 @@ func readers(ctx context.Context, t Tool) map[string]any {
 	facts, claims, factsErr := FactsOf(ctx, t, json.RawMessage(`{"sandbox":true}`))
 	flow, flowing := FlowOf(t)
 	return map[string]any{
-		"flow":        flow,
-		"flowing":     flowing,
-		"factual":     IsFactual(t),
-		"facts":       facts,
-		"claims":      claims,
-		"factsErr":    factsErr,
-		"closer":      closer,
-		"name":        t.Name(),
-		"description": t.Description(),
-		"parameters":  string(t.Parameters()),
-		"strict":      IsStrict(t),
-		"sequential":  IsSequential(t),
-		"barrier":     IsBarrier(t),
-		"resource":    ResourceOf(t),
-		"annotations": AnnotationsOf(t),
-		"confined":    confined,
-		"confinedBy":  by,
-		"replay":      ReplayOf(ctx, t, json.RawMessage(`{"sandbox":true}`)),
-		"definition":  mustJSON(Definition(t)),
+		"flow":                flow,
+		"flowing":             flowing,
+		"factual":             IsFactual(t),
+		"facts":               facts,
+		"claims":              claims,
+		"factsErr":            factsErr,
+		"closer":              closer,
+		"name":                t.Name(),
+		"description":         t.Description(),
+		"parameters":          string(t.Parameters()),
+		"strict":              IsStrict(t),
+		"sequential":          IsSequential(t),
+		"barrier":             IsBarrier(t),
+		"resource":            ResourceOf(t),
+		"callResource":        ResourceOfCall(t, json.RawMessage(`{"sandbox":true}`)),
+		"callResourceUnnamed": ResourceOfCall(t, json.RawMessage(`{}`)),
+		"annotations":         AnnotationsOf(t),
+		"confined":            confined,
+		"confinedBy":          by,
+		"replay":              ReplayOf(ctx, t, json.RawMessage(`{"sandbox":true}`)),
+		"definition":          mustJSON(Definition(t)),
 	}
 }
 
@@ -386,7 +394,13 @@ func TestFollowAnswersFromTheToolInForce(t *testing.T) {
 	ran := ""
 	second := NewFunc("all", "the second", json.RawMessage(`{"type":"object","properties":{}}`),
 		func(context.Context, Call) (Result, error) { ran = "second"; return Text("second"), nil },
-		WithResource("container:2"))
+		WithResource("container:2"),
+		WithCallResource(func(args json.RawMessage) string {
+			if string(args) == `{"sandbox":true}` {
+				return "container:3"
+			}
+			return ""
+		}))
 	var mu sync.Mutex
 	cur := Tool(first)
 	f := Follow(func() Tool {

@@ -23,6 +23,7 @@ type options struct {
 	sequential   bool
 	barrier      bool
 	resource     string
+	callResource func(args json.RawMessage) string
 	annotations  Annotations
 	schema       json.RawMessage
 	noValidation bool
@@ -54,6 +55,16 @@ func WithBarrier() Option { return func(o *options) { o.barrier = true } }
 // what a tool whose state outlives a batch owes itself. An empty name
 // is no resource.
 func WithResource(name string) Option { return func(o *options) { o.resource = name } }
+
+// WithCallResource names the shared state each call of the tool
+// touches, from the call's arguments, so that two calls in one batch
+// for the same state run one after the other in the model's order and
+// calls for different states run alongside; see [CallResource],
+// including what fn must not do. A call fn returns "" for has the
+// tool's [WithResource], if any, and a nil fn names nothing.
+func WithCallResource(fn func(args json.RawMessage) string) Option {
+	return func(o *options) { o.callResource = fn }
+}
 
 // WithAnnotations sets the behavioural hints the tool carries; see
 // [Annotations], which a policy layer may read and must not trust
@@ -172,6 +183,7 @@ func New[Args, Out any](name, description string, fn func(context.Context, Args)
 		sequential:  o.sequential,
 		barrier:     o.barrier,
 		resource:    o.resource,
+		callRes:     o.callResource,
 		annotations: o.annotations,
 		confined:    o.confined,
 		replay:      o.replay,
@@ -196,6 +208,7 @@ type typed[Args, Out any] struct {
 	sequential  bool
 	barrier     bool
 	resource    string
+	callRes     func(args json.RawMessage) string
 	annotations Annotations
 	confined    func(ctx context.Context, args json.RawMessage) (bool, string)
 	replay      func(ctx context.Context, args json.RawMessage) Replay
@@ -236,6 +249,11 @@ func (t *typed[Args, Out]) Barrier() bool { return t.barrier }
 
 // Resource reports the shared state a call touches.
 func (t *typed[Args, Out]) Resource() string { return t.resource }
+
+// CallResource reports the shared state a call with args touches.
+func (t *typed[Args, Out]) CallResource(args json.RawMessage) string {
+	return callResourceBy(t.callRes, args)
+}
 
 // Annotations reports the tool's behavioural hints.
 func (t *typed[Args, Out]) Annotations() Annotations { return t.annotations }
@@ -385,15 +403,16 @@ func Progress(ctx context.Context, r Result) {
 }
 
 var (
-	_ Tool        = (*typed[NoArgs, string])(nil)
-	_ Strict      = (*typed[NoArgs, string])(nil)
-	_ Sequential  = (*typed[NoArgs, string])(nil)
-	_ Barrier     = (*typed[NoArgs, string])(nil)
-	_ Resource    = (*typed[NoArgs, string])(nil)
-	_ Annotated   = (*typed[NoArgs, string])(nil)
-	_ Confined    = (*typed[NoArgs, string])(nil)
-	_ Replayable  = (*typed[NoArgs, string])(nil)
-	_ TaskResumer = (*typed[NoArgs, string])(nil)
-	_ Factual     = (*typed[NoArgs, string])(nil)
-	_ io.Closer   = (*typedCloser[NoArgs, string])(nil)
+	_ Tool         = (*typed[NoArgs, string])(nil)
+	_ Strict       = (*typed[NoArgs, string])(nil)
+	_ Sequential   = (*typed[NoArgs, string])(nil)
+	_ Barrier      = (*typed[NoArgs, string])(nil)
+	_ Resource     = (*typed[NoArgs, string])(nil)
+	_ CallResource = (*typed[NoArgs, string])(nil)
+	_ Annotated    = (*typed[NoArgs, string])(nil)
+	_ Confined     = (*typed[NoArgs, string])(nil)
+	_ Replayable   = (*typed[NoArgs, string])(nil)
+	_ TaskResumer  = (*typed[NoArgs, string])(nil)
+	_ Factual      = (*typed[NoArgs, string])(nil)
+	_ io.Closer    = (*typedCloser[NoArgs, string])(nil)
 )

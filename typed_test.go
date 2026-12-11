@@ -221,6 +221,7 @@ func everythingOptions(closed *int) []Option {
 	return []Option{
 		WithStrict(),
 		WithResource(e.Resource()),
+		WithCallResource(e.CallResource),
 		WithAnnotations(e.Annotations()),
 		WithConfined(e.Confined),
 		WithReplay(e.Replay),
