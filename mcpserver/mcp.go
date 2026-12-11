@@ -264,7 +264,9 @@ func (o Options) AddTools(s *sdk.Server, tools ...agenttool.Tool) error {
 // the definition's _meta under [ToolMetaKey], so that a client reads
 // them as the server's statement about the tool rather than as hints,
 // and asks [FactsMethod] only about the tools that claim. A tool with
-// none of them carries no entry. A server that adds a tool with
+// none of them carries no entry. What an [agenttool.CallResource] names
+// depends on the call, so it is no member of a definition and is not
+// served: the tool crosses with its resource alone. A server that adds a tool with
 // Definition and [Handler] rather than [AddTools] marks it but neither
 // answers [FactsMethod] nor advertises it, so a client asks nothing.
 func Definition(tl agenttool.Tool) *sdk.Tool {

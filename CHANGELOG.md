@@ -5,6 +5,27 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: a tool names the shared state each call touches, from the
+  call's arguments (RFC 0001, Properties, call resource): the
+  `CallResource` interface, set with `WithCallResource(fn)` on a tool
+  from `New` or `NewFunc` and read with `ResourceOfCall(t, args)`.
+  `Resource` names one state for every call of a tool, so one tool that
+  reaches many independent things, a message to one of several
+  conversations, either ran all its calls one after the other or kept
+  no order among the calls for one of them. `Executor` now chains a
+  batch by the call's name: calls that name the same state run one
+  after the other in the model's order, whichever tools they are calls
+  of, and the rest run alongside. A call that names nothing has the
+  tool's `Resource`, and a sequential or barrier tool names nothing, as
+  for `Resource`. The function runs before the call is decided or run,
+  so it must be cheap and act on nothing. `Wrap` and `Follow` forward
+  it. It is not carried over MCP, which has no place for a name that
+  depends on the call: a served tool keeps its `resource`, and
+  `mcpclient.WithResource` is unchanged. A tool that declares none
+  reads and runs as before.
+
 ## v0.0.36 - 2026-12-08
 
 - Added: consent is declared in the record, experimental (RFC 0002,

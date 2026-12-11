@@ -193,6 +193,7 @@ call.
 | sequential | boolean | false | the executor |
 | barrier | boolean | false | the executor |
 | resource | string | `""`, none | the executor |
+| call resource | (args) → string | `""`, the tool's resource | the executor, per call |
 | annotations | object | unstated | a policy layer |
 | confined | (ctx, args) → (boolean, string) | (false, `""`), unstated | a policy layer, per call |
 | replay | (ctx, args) → unknown, safe or keyed | unknown | a harness resuming or retrying, per call |
@@ -220,6 +221,24 @@ call.
   tool that reports both sequential and a resource is sequential, and
   its resource reads as none: the batch is what it claims. A barrier's
   resource reads as none too, since it runs alone in its place.
+- **call resource** names the shared state one call touches, from the
+  call's arguments. It is for a tool that reaches many independent
+  things, one tool that sends a message to any of several
+  conversations: two messages to one conversation in one batch must
+  arrive in the order the model wrote them, and messages to different
+  conversations must not wait on each other, which a resource, one
+  name for every call of the tool, cannot say. The name has a
+  resource's form and belongs to the same set of names: two calls in
+  one batch that name the same state run one after the other in the
+  model's order, whichever tools they are calls of and whether a call
+  resource or a resource named it. A call it names nothing for, `""`,
+  has the tool's resource, if any. The sequential and barrier rules
+  hold as for a resource: such a tool's call resource reads as none.
+  It is asked before the call is decided or run, with the arguments as
+  the model wrote them, and MAY be asked more than once for one call.
+  It MUST therefore be cheap, MUST act on nothing, MUST answer the
+  same for the same arguments, and MUST answer `""` for arguments it
+  cannot read, which leaves the failure to the call.
 - **annotations** are the behavioural hints MCP defines: a title, and
   whether the tool is read-only, destructive, idempotent and
   open-world. They are hints from the tool's author and never
@@ -592,8 +611,10 @@ therefore overlap, and a tool that cannot tolerate that declares
   the reads do not wait on each other. Under a serial batch the same
   response runs one call at a time.
 - **A resource chain.** Otherwise, and within a segment, the calls
-  whose tools name one resource run one after the other in the model's
-  order, and alongside everything else. A call whose tool names no
+  that name one resource run one after the other in the model's order,
+  and alongside everything else. A call names what its tool's call
+  resource names for it, and its tool's resource when the tool has no
+  call resource or it names nothing for the call. A call that names no
   resource is a chain of its own.
 - **The scope is one batch.** Serialisation is between calls of one
   batch; nothing here orders a call in one batch against a call in
@@ -731,6 +752,7 @@ and everything else is optional.
 | sequential | `Sequential` interface, read by `IsSequential`, set by `WithSequential()` |
 | barrier | `Barrier` interface, read by `IsBarrier` (which applies the sequential rule), set by `WithBarrier()` |
 | resource | `Resource` interface, read by `ResourceOf` (which applies the sequential and barrier rules), set by `WithResource(name)` |
+| call resource | `CallResource` interface, read by `ResourceOfCall(t, args)` (which applies the sequential and barrier rules and falls back to `ResourceOf`), set by `WithCallResource(fn)`; `Executor` chains a batch by it |
 | annotations | `Annotated` interface and `Annotations` struct, read by `AnnotationsOf`, set by `WithAnnotations(a)` |
 | confined | `Confined` interface, read by `ConfinedBy(ctx, t, args)`, set by `WithConfined(fn)` |
 | replay | `Replayable` interface and `Replay` (`ReplayUnknown`, `ReplaySafe`, `ReplayKeyed`), read by `ReplayOf(ctx, t, args)`, which reads an unknown value as `ReplayUnknown`, set by `WithReplay(fn)` |
@@ -795,6 +817,7 @@ against.
 | parameters | `inputSchema`; a nil schema is served as an empty object schema | both |
 | strict | no field; not carried | — |
 | sequential, barrier, resource | no field in MCP; the serving side puts them in the tool's `_meta` under `ToolMetaKey` (`sequential`, `barrier`, `resource`), and the consuming side declares them from there. A barrier is served with `sequential` beside it, so a consumer that predates barriers runs its batch one call at a time, stricter and never looser; a consumer that reads `barrier` takes the tool as a barrier alone. `mcpclient.WithSequential(names…)` adds sequential, `WithBarrier(names…)` adds barrier, and `WithResource(resource, names…)` names a remote tool's state and wins over the server's, an empty resource withdrawing it, since the host sees every server it composes and the server only itself | both |
+| call resource | no field; not carried. The name depends on the call, and a tool's `_meta` is one statement about the tool, so it has no member to be. A served tool crosses with its resource alone, which the consuming side declares as above, and `mcpclient.WithResource` is unchanged. A tool that names call resources and no resource is consumed as naming none: its calls run alongside each other and the model's order among them is not kept, so a host that needs it names a resource for the tool with `mcpclient.WithResource`, which chains every call of the tool | — |
 | annotations | `annotations`: `title`, `readOnlyHint`, `destructiveHint` (absent is true), `idempotentHint`, `openWorldHint` (absent is true); a tool with no block is unstated | both |
 | confined | no field; `mcpclient.WithConfined(by, names…)` says a remote tool runs confined, and `WithConfinedFunc(fn, names…)` answers per call; the claim is the host's, which placed the server, and the server's does not cross | consume |
 | replay | answered by `execution/facts` beside the call's facts, for a tool whose `_meta` marks `replay`, and taken by the consuming side only when the host takes the server's claims (`mcpclient.WithClaims`), never with facts taken as hints; *keyed* is sent and read as *unknown*, since the idempotency key does not cross. A consumed tool not so taken is *unknown* whatever its `idempotentHint`, since MCP defines no deduplication and a call whose stream broke may or may not have run | both |
@@ -1183,8 +1206,9 @@ owns; declares sequential or a resource if two of its calls must not
 overlap; declares a closer if it owns something beyond a call; answers
 *safe* only for a call whose second run has no further effect, and
 *keyed* only when it deduplicates on the key; acts on nothing while it
-answers facts; and reports every property of a tool it wraps, from
-the tool a call would run when it may change which tool that is.
+answers facts or names a call's resource; and reports every property
+of a tool it wraps, from the tool a call would run when it may change
+which tool that is.
 
 **A conforming harness** offers a set of tools with distinct names;
 hands each call its arguments as a JSON object, `{}` when empty, and
@@ -1314,6 +1338,16 @@ module and is listed in the changelog as one.
   between them mark one result. At 0.10 only the host heard of a
   restart, so a model that held a page, a transaction or a REPL
   through the server carried on as if they still existed.
+- Properties gain **call resource**: a tool names the shared state
+  each call touches, from the call's arguments, and the executor
+  chains a batch by that name, falling back to the tool's resource for
+  a call it names nothing for. At 0.10 a resource was one name for
+  every call of a tool, so one tool that reaches many independent
+  things either ran all its calls one after the other or kept no order
+  among the calls for one of them. Serialisation, conformance and the
+  Go binding (`CallResource`, `ResourceOfCall`, `WithCallResource`)
+  follow. The MCP binding does not carry it: a served tool crosses
+  with its resource alone.
 
 ## Changes since 0.9
 
