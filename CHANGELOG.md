@@ -25,6 +25,9 @@ versions may break the API.
   `TaskOutputMetaKey`. mcpclient gives a handle on such a task an
   `agenttool.TaskOutput` that reads the resource from the offset asked;
   a task the server does not mark is unchanged.
+- Fixed: a task whose work returns a record beside its error keeps the
+  record in the error result's Details, as a call run inline does. It was
+  dropped.
 
 ## v0.0.37 - 2026-12-11
 

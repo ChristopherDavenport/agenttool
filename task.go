@@ -481,7 +481,13 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 			s.Status = TaskCancelled
 			s.Message = why
 		case err != nil:
+			// The error result keeps the Details and Terminate the work
+			// returned beside the error, as an inline call does (the harness
+			// copies both onto the error result): a tool's record of what it
+			// did before it failed is not dropped by running as a task.
 			r := ErrorResult(err)
+			r.Details = res.Details
+			r.Terminate = res.Terminate
 			s.Status, s.Result = TaskCompleted, &r
 		default:
 			s.Status, s.Result = TaskCompleted, &res
