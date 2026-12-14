@@ -34,6 +34,9 @@ versions may break the API.
 - Fixed: mcpserver says `isError`, with the record in `_meta`, when a tool
   whose task ended with an error is waited for inline by a client that
   takes no tasks. It said success.
+- Fixed: mcpclient returns a failed tool's error and its record as Details
+  when the server answered the call with a task the client waited for
+  inline, as a call answered in place does. It returned no error.
 - Changed: `TaskState.Err` on a completed task is the error its work
   returned beside its error result, nil when the work succeeded. It was set
   only on a failed task. A reader that takes `Err != nil` to mean failed
