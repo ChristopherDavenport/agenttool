@@ -123,7 +123,9 @@ type taskOutcome struct{ err error }
 // capabilities.
 //
 // Tasks live in this process; any client that knows a task's id may
-// read, answer and cancel it, so ids are 128 random bits.
+// read, answer and cancel it, so ids are 128 random bits. The id is the
+// only guard on a task's output too: reading it does not require the
+// client to have declared the tasks extension.
 //
 // Experimental: the SEP's wire may change under it, and RFC 0002 is a
 // draft; the API may change in a minor version.
@@ -162,13 +164,28 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 	return ts, nil
 }
 
-// outputMeta is the _meta that names where a task's output is read, when
-// its owner keeps it: nil otherwise.
-func outputMeta(t agenttool.Task) sdk.Meta {
-	if _, ok := t.(agenttool.TaskOutput); !ok {
+// outputMeta is the _meta that names where a task's output is read: nil
+// unless the server serves it ([ts.servesOutput]).
+func (ts *TaskServer) outputMeta(t agenttool.Task) sdk.Meta {
+	if !ts.servesOutput(t) {
 		return nil
 	}
 	return sdk.Meta{TaskOutputMetaKey: taskOutputPrefix + t.ID() + taskOutputSuffix}
+}
+
+// servesOutput reports whether the server serves t's output at the URI it
+// names: it keeps output, and t is one of its own tasks that keeps it. A
+// handle a tool hands back itself is not, even one that is a TaskOutput:
+// the URI would name nothing the server can read.
+func (ts *TaskServer) servesOutput(t agenttool.Task) bool {
+	if !ts.opts.KeepOutput {
+		return false
+	}
+	if _, ok := t.(agenttool.TaskOutput); !ok {
+		return false
+	}
+	own, ok := ts.local.Get(t.ID())
+	return ok && own == t
 }
 
 // outputSource finds the output of the task uri names, by the id in it,
@@ -417,7 +434,10 @@ func (ts *TaskServer) created(ctx context.Context, t agenttool.Task, imm *sdk.Ca
 	for k, v := range imm.Meta {
 		meta[k] = v
 	}
-	for k, v := range outputMeta(t) {
+	// The output key is the server's to say: a tool's own key, if its
+	// result carries one, names nothing the server serves, so it goes.
+	delete(meta, TaskOutputMetaKey)
+	for k, v := range ts.outputMeta(t) {
 		meta[k] = v
 	}
 	if len(text) > 0 {
@@ -620,7 +640,7 @@ func (ts *TaskServer) handleGet(ctx context.Context, session *sdk.ServerSession,
 	if err != nil {
 		return nil, err
 	}
-	return &taskResult{ResultBase: sdk.ResultBase{Meta: outputMeta(t)}, ResultType: "complete", wireTask: ts.wire(st, true)}, nil
+	return &taskResult{ResultBase: sdk.ResultBase{Meta: ts.outputMeta(t)}, ResultType: "complete", wireTask: ts.wire(st, true)}, nil
 }
 
 func (ts *TaskServer) handleCancel(ctx context.Context, session *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {

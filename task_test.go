@@ -248,6 +248,45 @@ func TestKeepOutputReadsWhatTheWorkWrote(t *testing.T) {
 	waitDone(t, plain)
 }
 
+// A goroutine the work leaves behind that writes after the task ended
+// does not change its output or its size, and the write reports success.
+func TestKeepOutputIsSealedAtTheEnd(t *testing.T) {
+	resume := make(chan struct{})
+	wrote := make(chan struct{})
+	tasks := &agenttool.LocalTasks{KeepOutput: 64}
+	task, _ := tasks.Start(context.Background(), func(ctx context.Context) (agenttool.Result, error) {
+		w := agenttool.TaskWriter(ctx)
+		_, _ = io.WriteString(w, "printed\n")
+		go func() {
+			<-resume
+			n, err := io.WriteString(w, "late\n")
+			if n != len("late\n") || err != nil {
+				t.Errorf("late write: %d, %v; want %d, nil", n, err, len("late\n"))
+			}
+			close(wrote)
+		}()
+		return agenttool.Text("done"), nil
+	})
+	st := waitDone(t, task)
+	if st.Status != agenttool.TaskCompleted {
+		t.Fatalf("status %s", st.Status)
+	}
+	out := task.(agenttool.TaskOutput)
+	before, nextBefore, err := out.Output(context.Background(), 0)
+	if err != nil || string(before) != "printed\n" || nextBefore != int64(len("printed\n")) {
+		t.Fatalf("before the late write: %q, %d, %v", before, nextBefore, err)
+	}
+	close(resume)
+	<-wrote
+	after, nextAfter, err := out.Output(context.Background(), 0)
+	if err != nil || string(after) != string(before) || nextAfter != nextBefore {
+		t.Fatalf("after the late write: %q, %d, %v; was %q, %d", after, nextAfter, err, before, nextBefore)
+	}
+	if st, _ := task.State(context.Background()); st.Status != agenttool.TaskCompleted {
+		t.Fatalf("status changed to %s", st.Status)
+	}
+}
+
 func TestIsTaskResumerReadsTheDeclaration(t *testing.T) {
 	wrap := func(tool agenttool.Tool) agenttool.Tool {
 		return agenttool.Wrap(tool, func(ctx context.Context, call agenttool.Call) (agenttool.Result, error) {

@@ -402,11 +402,20 @@ are:
 - `io.github.christopherdavenport.agenttool/offset`: the offset of the
   first byte returned. It is later than N when the owner no longer
   keeps the bytes before N, which is how a reader learns that some were
-  dropped, as `TaskOutput` says.
-- `io.github.christopherdavenport.agenttool/size`: the bytes the owner
-  has so far.
+  dropped, as `TaskOutput` says. It is earlier than N when N is past
+  the end: the content is then empty and the offset is the size.
+- `io.github.christopherdavenport.agenttool/size`: all the bytes the
+  owner has written so far, including those it no longer keeps.
 - `io.github.christopherdavenport.agenttool/done`: true once the size is
   final, which it is once the task has ended.
+
+An offset or limit that is not a non-negative whole number is refused
+with -32602 (invalid params). A task the owner does not have is not
+found: an unknown id, or one the owner has forgotten. So a remote task's
+output is gone once its TTL has passed, while a local handle keeps it for
+as long as the handle lives. The task's id is the only guard on its
+output: reading it does not require the client to have declared the
+tasks extension.
 
 A task whose owner keeps output says so in the `_meta` of its
 `tasks/get` result and of its `CreateTaskResult`, under
@@ -1105,9 +1114,9 @@ Draft 0.6 is the MCP binding of `TaskOutput`, which 0.5 left out:
 
 - The output of a task whose owner keeps it crosses MCP as a resource:
   a template, `agenttool://tasks/{taskId}/output{?offset,limit}`, read
-  from an offset, with the size so far and whether it is final in the
-  content's `_meta`. A task's `_meta` names the URI when its output is
-  kept. See [Output while it runs](#output-while-it-runs).
+  from an offset, with the bytes written so far and whether they are
+  final in the content's `_meta`. A task's `_meta` names the URI when
+  its output is kept. See [Output while it runs](#output-while-it-runs).
 - `mcpserver.TasksOptions.KeepOutput` keeps and serves it;
   `mcpserver.AddBlobTemplate` is the general helper behind it, for a
   blob that grows and is read from an offset, not only a task's.

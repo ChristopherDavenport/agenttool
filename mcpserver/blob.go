@@ -19,7 +19,8 @@ import (
 // The _meta keys of a blob's content, namespaced as the package's other
 // keys are. mcpclient reads them; its copies are byte for byte these.
 const (
-	// BlobSizeMetaKey is the number of bytes the source has so far.
+	// BlobSizeMetaKey is the number of bytes the source has written so far,
+	// all of them, including those it no longer keeps.
 	BlobSizeMetaKey = "io.github.christopherdavenport.agenttool/size"
 	// BlobDoneMetaKey is true once the size is final: no byte will follow.
 	BlobDoneMetaKey = "io.github.christopherdavenport.agenttool/done"
@@ -36,8 +37,8 @@ type BlobChunk struct {
 	Data []byte
 	// Offset is the offset of the first byte of Data.
 	Offset int64
-	// Size is the number of bytes the source has so far, at least
-	// Offset+len(Data).
+	// Size is the number of bytes the source has written so far, all of
+	// them, including those it no longer keeps: at least Offset+len(Data).
 	Size int64
 	// Done reports whether Size is final. A reader that sees Done has
 	// every byte the source will ever have, so the source sets it only

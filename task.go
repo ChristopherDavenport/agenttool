@@ -247,14 +247,19 @@ const BackgroundKindTask = "task"
 // offset after the last byte so far. When the owner no longer keeps
 // since, text starts later, and next-len(text)-since bytes were dropped.
 // It never blocks: a reader that wants to wait waits on Done or a timer.
-// MCP has no channel for it: a remote task shows its message instead.
+// MCP has no channel for it in a message; a server that keeps a task's
+// output serves it as a resource, read from an offset (RFC 0002, Output
+// while it runs), and a remote task whose server keeps none shows its
+// message instead.
 type TaskOutput interface {
 	Output(ctx context.Context, since int64) (text []byte, next int64, err error)
 }
 
 // TaskWriter is where the work of a task writes its output, as
 // [SetTaskMessage] is where it says how it is going. Outside a task
-// whose owner keeps output it is io.Discard.
+// whose owner keeps output it is io.Discard. Once the work has returned,
+// the output is sealed: a write after that is dropped, and reports the
+// length written with no error.
 func TaskWriter(ctx context.Context) io.Writer {
 	if b, ok := ctx.Value(outputKey{}).(*tail); ok {
 		return b
@@ -264,32 +269,52 @@ func TaskWriter(ctx context.Context) io.Writer {
 
 type outputKey struct{}
 
-// tail keeps the last max bytes written, counting all of them.
+// tail keeps the newest max bytes written, counting all of them. It holds
+// up to 2*max: a write appends, and only when the buffer passes 2*max does
+// it move the newest max bytes to the front, in place. So a full tail
+// copies once per max bytes written and does not reallocate on each write.
+// Output serves the newest max of what it holds.
 type tail struct {
-	mu    sync.Mutex
-	buf   []byte
-	total int64
-	max   int
+	mu     sync.Mutex
+	buf    []byte
+	total  int64
+	max    int
+	sealed bool
 }
 
 func (t *tail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.sealed {
+		return len(p), nil
+	}
 	t.buf = append(t.buf, p...)
-	if over := len(t.buf) - t.max; over > 0 {
-		t.buf = append(t.buf[:0:0], t.buf[over:]...)
+	if len(t.buf) > 2*t.max {
+		n := copy(t.buf, t.buf[len(t.buf)-t.max:])
+		t.buf = t.buf[:n]
 	}
 	t.total += int64(len(p))
 	return len(p), nil
 }
 
+// seal ends the output: later writes are dropped, and what was kept stays
+// readable.
+func (t *tail) seal() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sealed = true
+}
+
+// Output returns the kept bytes from since, which is raised to the first
+// byte kept and lowered to the end, and the offset after the last byte
+// written.
 func (t *tail) Output(_ context.Context, since int64) ([]byte, int64, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	start := t.total - int64(len(t.buf))
-	since = max(since, start)
-	since = min(since, t.total)
-	return append([]byte(nil), t.buf[since-start:]...), t.total, nil
+	kept := min(len(t.buf), t.max)
+	start := t.total - int64(kept)
+	since = min(max(since, start), t.total)
+	return append([]byte(nil), t.buf[len(t.buf)-int(t.total-since):]...), t.total, nil
 }
 
 // SetTaskMessage sets the message of the task ctx runs under, for work
@@ -317,7 +342,9 @@ type LocalTasks struct {
 	AskThroughTask bool
 	// KeepOutput is how many bytes of each task's output, what its work
 	// writes to [TaskWriter], are kept for [TaskOutput]. Zero keeps none,
-	// and the handles do not implement TaskOutput.
+	// and the handles do not implement TaskOutput. The output is sealed
+	// when the work returns, so a write a goroutine the work left makes
+	// afterwards does not change what the task says it printed.
 	KeepOutput int
 
 	mu    sync.Mutex
@@ -438,6 +465,11 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 		res, err = fn(ctx)
 		return res, err, nil
 	}()
+	// Sealed before the status turns terminal: a reader that sees the end
+	// sees the output the work made, and no later write joins it.
+	if t.out != nil {
+		t.out.seal()
+	}
 	t.mu.Lock()
 	why := t.why
 	t.mu.Unlock()

@@ -223,6 +223,49 @@ func TestTaskOutputUnknownTaskErrors(t *testing.T) {
 	}
 }
 
+// ownHandle is a handle a tool hands back as its own task: a TaskOutput
+// the server did not start, so it serves no output.
+type ownHandle struct{ agenttool.Task }
+
+func (ownHandle) Output(context.Context, int64) ([]byte, int64, error) {
+	return []byte("the tool's own"), 14, nil
+}
+
+// A tool's own TaskOutput is not named as served output, under either
+// KeepOutput: the client takes the handle for a plain task, as the server
+// serves none of it.
+func TestAnOwnHandleIsNotNamedAsServedOutput(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprintf("keep=%v", keep), func(t *testing.T) {
+			own := agenttool.NewFunc("own", "hands back its own handle", nil, func(context.Context, agenttool.Call) (agenttool.Result, error) {
+				task, err := (&agenttool.LocalTasks{}).Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+					return agenttool.Text("done"), nil
+				})
+				if err != nil {
+					return agenttool.Result{}, err
+				}
+				res := agenttool.Text("under way")
+				res.Task = ownHandle{task}
+				return res, nil
+			})
+			srv, err := NewServer("own", "0", own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts, err := AddTasks(srv, TasksOptions{PollInterval: 100 * time.Millisecond, KeepOutput: keep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &tasksFixture{srv: srv, ts: ts}
+			r := f.connect(t, mcpclient.WithTasks())
+			res := callTask(t, r, "own")
+			if _, ok := res.Task.(agenttool.TaskOutput); ok {
+				t.Fatal("the client takes the tool's own handle for served output")
+			}
+		})
+	}
+}
+
 func TestTaskOutputOnAResumedHandle(t *testing.T) {
 	f, written := newOutputFixture(t, true)
 	r := f.connect(t, mcpclient.WithTasks())

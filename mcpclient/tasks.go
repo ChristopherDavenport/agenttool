@@ -646,4 +646,5 @@ func stateOf(wt wireTask) agenttool.TaskState {
 var (
 	_ agenttool.Task         = (*remoteTask)(nil)
 	_ agenttool.TaskAnswerer = (*remoteTask)(nil)
+	_ agenttool.TaskOutput   = (*remoteOutputTask)(nil)
 )

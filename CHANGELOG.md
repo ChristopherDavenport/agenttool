@@ -11,8 +11,9 @@ versions may break the API.
   the server advertises and read from an offset. A read of
   `...?offset=N&limit=M` returns the bytes from N as a blob, with `_meta`
   for the offset its first byte is at (later than N when the source no
-  longer keeps the bytes before it), the size so far and whether it is
-  final (`BlobOffsetMetaKey`, `BlobSizeMetaKey`, `BlobDoneMetaKey`).
+  longer keeps the bytes before it), all the bytes written so far and
+  whether they are final (`BlobOffsetMetaKey`, `BlobSizeMetaKey`,
+  `BlobDoneMetaKey`).
   `BlobSource` and `BlobSourceFunc` are its source side. It is not tied
   to tasks.
 - Added: a task's output over MCP, experimental (RFC 0002, draft 0.6).
