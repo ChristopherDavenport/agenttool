@@ -5,6 +5,26 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: mcpserver `AddBlobTemplate`, a blob served under a URI template
+  the server advertises and read from an offset. A read of
+  `...?offset=N&limit=M` returns the bytes from N as a blob, with `_meta`
+  for the offset its first byte is at (later than N when the source no
+  longer keeps the bytes before it), the size so far and whether it is
+  final (`BlobOffsetMetaKey`, `BlobSizeMetaKey`, `BlobDoneMetaKey`).
+  `BlobSource` and `BlobSourceFunc` are its source side. It is not tied
+  to tasks.
+- Added: a task's output over MCP, experimental (RFC 0002, draft 0.6).
+  mcpserver `TasksOptions.KeepOutput` keeps each task's output, the
+  newest `DefaultTaskOutputBytes`, and serves it at
+  `TaskOutputURITemplate`, `agenttool://tasks/{taskId}/output{?offset,limit}`,
+  which a server with it advertises in resources/templates/list. A
+  task's `tasks/get` and `CreateTaskResult` `_meta` names that URI under
+  `TaskOutputMetaKey`. mcpclient gives a handle on such a task an
+  `agenttool.TaskOutput` that reads the resource from the offset asked;
+  a task the server does not mark is unchanged.
+
 ## v0.0.37 - 2026-12-11
 
 - Added: a tool names the shared state each call touches, from the

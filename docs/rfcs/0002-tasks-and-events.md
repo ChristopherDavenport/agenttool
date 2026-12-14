@@ -1,6 +1,6 @@
 # RFC 0002: Tasks and Events
 
-Status: draft 0.5
+Status: draft 0.6
 Author: Christopher Davenport
 Discussion: the pull request that adds this file. It extends RFC 0001,
 the tool contract; the Go module at the root is the reference binding.
@@ -9,7 +9,8 @@ Draft 0.2 folds in the answers of a study that built on draft 0.1
 new tools on 0.2 through dax; draft 0.4, a review of the text and
 porting dax's background sub-agents; draft 0.5, the first runs of a dax
 built on 0.4 against a real model, and declaring in the record what may
-start a run. See [Changes since 0.4](#changes-since-04).
+start a run; draft 0.6, a task's output over MCP, as a resource read
+from an offset. See [Changes since 0.5](#changes-since-05).
 
 ## Summary
 
@@ -384,9 +385,43 @@ the task's message for a task without `TaskOutput`. One tool serves
 every producer, so a producer needs no `output` verb of its own, and a
 read sends only what is new.
 
-MCP has no channel for a task's output: a remote MCP task shows its
-message. A2A streams artifact updates, which an A2A handle appends in
-order.
+MCP has no channel for a task's output, so an MCP binding carries it as
+a resource: the one MCP has for bytes a client reads in part. An owner
+that keeps output (`mcpserver.TasksOptions.KeepOutput`) serves it at a
+URI template the server advertises:
+
+```
+agenttool://tasks/{taskId}/output{?offset,limit}
+```
+
+A read of `...?offset=N&limit=M` returns, as a blob, the bytes from
+offset N, at most M of them; an absent limit is no limit. The content's
+`_meta` carries three things, namespaced as the binding's other keys
+are:
+
+- `io.github.christopherdavenport.agenttool/offset`: the offset of the
+  first byte returned. It is later than N when the owner no longer
+  keeps the bytes before N, which is how a reader learns that some were
+  dropped, as `TaskOutput` says.
+- `io.github.christopherdavenport.agenttool/size`: the bytes the owner
+  has so far.
+- `io.github.christopherdavenport.agenttool/done`: true once the size is
+  final, which it is once the task has ended.
+
+A task whose owner keeps output says so in the `_meta` of its
+`tasks/get` result and of its `CreateTaskResult`, under
+`io.github.christopherdavenport.agenttool/output`, naming the URI
+without its query. A client takes the task's handle as a `TaskOutput`
+when that key is there; a task whose owner keeps none carries neither
+the key nor the template, and reads as a message only, as before. A
+handle's `Output(since)` is one such read from `since`: it returns the
+bytes with the offset after them, as `TaskOutput` defines.
+
+The shape is MCP's own (a resource, a template, `_meta`), not a new
+method. When MCP gains a streaming channel for it (MCP issue #2932),
+this moves to that channel.
+
+A2A streams artifact updates, which an A2A handle appends in order.
 
 ### Questions
 
@@ -880,7 +915,7 @@ Tasks:
 | `ErrTaskLost` | `tasks/get` answers -32602 |
 | refusal to a client without the extension | -32021, with `data.requiredCapabilities` naming the extension |
 | `Mcp-Name` | the `taskId` on `tasks/get`, `tasks/update` and `tasks/cancel`; a server refuses a mismatch with -32020 |
-| `TaskOutput` | none; a server MAY offer its own tool |
+| `TaskOutput` | a resource template, `agenttool://tasks/{taskId}/output{?offset,limit}`, for an owner that keeps output; see [Output while it runs](#output-while-it-runs) |
 
 Events:
 
@@ -1063,6 +1098,24 @@ speaks.
   events in it, and no run took them, so their cursor was never saved: a
   restart delivers them again. Whether a drop should instead count as
   taken, and save the cursor, is open.
+
+## Changes since 0.5
+
+Draft 0.6 is the MCP binding of `TaskOutput`, which 0.5 left out:
+
+- The output of a task whose owner keeps it crosses MCP as a resource:
+  a template, `agenttool://tasks/{taskId}/output{?offset,limit}`, read
+  from an offset, with the size so far and whether it is final in the
+  content's `_meta`. A task's `_meta` names the URI when its output is
+  kept. See [Output while it runs](#output-while-it-runs).
+- `mcpserver.TasksOptions.KeepOutput` keeps and serves it;
+  `mcpserver.AddBlobTemplate` is the general helper behind it, for a
+  blob that grows and is read from an offset, not only a task's.
+- `mcpclient` takes a handle on such a task as a `TaskOutput`; a task
+  whose owner keeps no output is unchanged.
+- The text that said MCP had no channel for output is replaced. MCP's
+  streaming channel, if it gains one (MCP issue #2932), is where this
+  moves.
 
 ## Changes since 0.4
 

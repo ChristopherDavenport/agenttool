@@ -261,7 +261,9 @@ that an `EventSource` delivers to an `EventSink` in order from a
 cursor. A tool emits through the harness's inbox on its context
 (`EventsFrom`), and `LocalEvents` is an in-process source and sink with
 replay. `mcpclient.WithTasks` and `mcpserver.AddTasks` carry tasks over
-MCP Tasks; `mcpclient` and `mcpserver` carry events over MCP Events.
+MCP Tasks, and with `TasksOptions.KeepOutput` a task's output too, as a
+resource read from an offset; `mcpclient` and `mcpserver` carry events
+over MCP Events.
 
 Both follow [RFC 0002](docs/rfcs/0002-tasks-and-events.md), a draft;
 their API may change in a minor version.

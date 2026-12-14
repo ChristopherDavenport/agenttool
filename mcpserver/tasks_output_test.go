@@ -217,7 +217,7 @@ func TestTaskOutputUnknownTaskErrors(t *testing.T) {
 	} {
 		_, err := r.Session().ReadResource(context.Background(), &sdk.ReadResourceParams{URI: uri})
 		var je *jsonrpc.Error
-		if !errors.As(err, &je) || je.Code != sdk.CodeResourceNotFound {
+		if !errors.As(err, &je) || je.Code != codeResourceNotFound {
 			t.Fatalf("read %s: %v, want resource not found", uri, err)
 		}
 	}

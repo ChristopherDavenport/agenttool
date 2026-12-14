@@ -97,7 +97,7 @@ func TestAddBlobTemplate(t *testing.T) {
 		{name: "negative offset", uri: blobBase + "growing?offset=-1", wantErr: jsonrpc.CodeInvalidParams},
 		{name: "offset not a number", uri: blobBase + "growing?offset=x", wantErr: jsonrpc.CodeInvalidParams},
 		{name: "negative limit", uri: blobBase + "growing?limit=-2", wantErr: jsonrpc.CodeInvalidParams},
-		{name: "unknown blob", uri: blobBase + "nope?offset=0", wantErr: sdk.CodeResourceNotFound},
+		{name: "unknown blob", uri: blobBase + "nope?offset=0", wantErr: codeResourceNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,3 +148,8 @@ func metaNumber(t *testing.T, meta sdk.Meta, key string) int64 {
 	}
 	return int64(f)
 }
+
+// codeResourceNotFound is the code sdk.ResourceNotFoundError carries:
+// invalid params, as the MCP specification now says, since go-sdk
+// deprecates its own constant for it.
+const codeResourceNotFound = jsonrpc.CodeInvalidParams
