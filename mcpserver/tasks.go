@@ -50,6 +50,28 @@ const TasksCodeMissingCapability = -32021
 const (
 	DefaultTaskTTL          = time.Hour
 	DefaultTaskPollInterval = 500 * time.Millisecond
+	// DefaultTaskOutputBytes is how many bytes of each task's output are
+	// kept under [TasksOptions.KeepOutput]: the newest, the rest dropped.
+	DefaultTaskOutputBytes = 1 << 20
+)
+
+// TaskOutputURITemplate is the URI template under which a server that
+// keeps tasks' output serves it ([TasksOptions.KeepOutput]): the output
+// of task taskId, read from an offset with ?offset=N&limit=M (see
+// [AddBlobTemplate]).
+const TaskOutputURITemplate = "agenttool://tasks/{taskId}/output{?offset,limit}"
+
+// TaskOutputMetaKey is the _meta key of a task's result, the
+// CreateTaskResult and a tasks/get result, under which a server that
+// keeps the task's output names the URI it is read at, the template
+// with no query. Absent for a task whose output is not kept. mcpclient
+// reads it; its copy is byte for byte this.
+const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
+
+// The parts of a task's output URI around its id.
+const (
+	taskOutputPrefix = "agenttool://tasks/"
+	taskOutputSuffix = "/output"
 )
 
 // TasksOptions tunes [AddTasks].
@@ -61,6 +83,13 @@ type TasksOptions struct {
 	// PollInterval is the pollIntervalMs the server asks of clients;
 	// zero is [DefaultTaskPollInterval].
 	PollInterval time.Duration
+	// KeepOutput keeps each task's output, what its work writes to
+	// [agenttool.TaskWriter], the newest [DefaultTaskOutputBytes] of it,
+	// and serves it at [TaskOutputURITemplate] as a blob a client reads
+	// from an offset. A task whose output is kept says so under
+	// [TaskOutputMetaKey]. Off, no output is kept and no template is
+	// served.
+	KeepOutput bool
 }
 
 // TaskServer serves the tasks of the tools on one server.
@@ -111,6 +140,15 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 		toolErr: map[string]*taskOutcome{},
 		asked:   map[string]question{},
 	}
+	if o.KeepOutput {
+		ts.local.KeepOutput = DefaultTaskOutputBytes
+		AddBlobTemplate(s, &sdk.ResourceTemplate{
+			URITemplate: TaskOutputURITemplate,
+			Name:        "task-output",
+			Description: "The output a task writes while it runs, from an offset: ?offset=N&limit=M.",
+			MIMEType:    "text/plain",
+		}, ts.outputSource)
+	}
 	if err := sdk.AddReceivingCustomMethod(s, TasksGetMethod, ts.handleGet); err != nil {
 		return nil, fmt.Errorf("mcpserver: %w", err)
 	}
@@ -122,6 +160,64 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 	}
 	s.AddReceivingMiddleware(ts.middleware)
 	return ts, nil
+}
+
+// outputMeta is the _meta that names where a task's output is read, when
+// its owner keeps it: nil otherwise.
+func outputMeta(t agenttool.Task) sdk.Meta {
+	if _, ok := t.(agenttool.TaskOutput); !ok {
+		return nil
+	}
+	return sdk.Meta{TaskOutputMetaKey: taskOutputPrefix + t.ID() + taskOutputSuffix}
+}
+
+// outputSource finds the output of the task uri names, by the id in it,
+// when the task is still known and its owner keeps its output.
+func (ts *TaskServer) outputSource(_ context.Context, uri string) (BlobSource, error) {
+	rest, ok := strings.CutPrefix(uri, taskOutputPrefix)
+	if !ok {
+		return nil, sdk.ResourceNotFoundError(uri)
+	}
+	id, ok := strings.CutSuffix(rest, taskOutputSuffix)
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return nil, sdk.ResourceNotFoundError(uri)
+	}
+	t, ok := ts.local.Get(id)
+	if !ok {
+		return nil, sdk.ResourceNotFoundError(uri)
+	}
+	out, ok := t.(agenttool.TaskOutput)
+	if !ok {
+		return nil, sdk.ResourceNotFoundError(uri)
+	}
+	return taskBlob{task: t, out: out}, nil
+}
+
+// taskBlob is a task's output as a [BlobSource].
+type taskBlob struct {
+	task agenttool.Task
+	out  agenttool.TaskOutput
+}
+
+// Read implements [BlobSource]. The end is read before the output, so a
+// Done the reader sees means the output is final: the work returned
+// before the task ended.
+func (b taskBlob) Read(ctx context.Context, offset, limit int64) (BlobChunk, error) {
+	done := false
+	select {
+	case <-b.task.Done():
+		done = true
+	default:
+	}
+	text, next, err := b.out.Output(ctx, offset)
+	if err != nil {
+		return BlobChunk{}, err
+	}
+	start := next - int64(len(text))
+	if limit > 0 && int64(len(text)) > limit {
+		text = text[:limit]
+	}
+	return BlobChunk{Data: text, Offset: start, Size: next, Done: done}, nil
 }
 
 // Tasks returns the store the server's tasks live in.
@@ -319,6 +415,9 @@ func (ts *TaskServer) created(ctx context.Context, t agenttool.Task, imm *sdk.Ca
 	}
 	meta := sdk.Meta{}
 	for k, v := range imm.Meta {
+		meta[k] = v
+	}
+	for k, v := range outputMeta(t) {
 		meta[k] = v
 	}
 	if len(text) > 0 {
@@ -521,7 +620,7 @@ func (ts *TaskServer) handleGet(ctx context.Context, session *sdk.ServerSession,
 	if err != nil {
 		return nil, err
 	}
-	return &taskResult{ResultType: "complete", wireTask: ts.wire(st, true)}, nil
+	return &taskResult{ResultBase: sdk.ResultBase{Meta: outputMeta(t)}, ResultType: "complete", wireTask: ts.wire(st, true)}, nil
 }
 
 func (ts *TaskServer) handleCancel(ctx context.Context, session *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {
