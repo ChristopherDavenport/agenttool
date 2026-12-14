@@ -315,6 +315,12 @@ func callResultOf(ctx context.Context, res agenttool.Result, err error) *sdk.Cal
 	switch {
 	case err != nil:
 		return errorResult(err)
+	case st.Status == agenttool.TaskCompleted && st.Result != nil && st.Err != nil:
+		// The work's error, with the record its error result kept: isError
+		// as tasks/get says it, the record in _meta.
+		out := errorResult(st.Err)
+		out.Meta = recordMeta(st.Result.Details)
+		return out
 	case st.Status == agenttool.TaskCompleted && st.Result != nil:
 		return resultOf(*st.Result, nil)
 	case st.Status == agenttool.TaskCancelled:

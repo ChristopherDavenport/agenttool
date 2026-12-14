@@ -246,6 +246,44 @@ func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 	}
 }
 
+// TestInlineWaitOnAFailedTaskIsAnError: a tool that runs its work as a
+// task of its own store, called by a client that takes no tasks, has the
+// server wait for the task. A task that ended with an error is isError on
+// the wire with the record in _meta, as tasks/get says it, and the client
+// reads it as the failed call it is.
+func TestInlineWaitOnAFailedTaskIsAnError(t *testing.T) {
+	owned := agenttool.NewFunc("owned", "runs its work as a task of its own store", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+		own := agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
+		return agenttool.RunAsTask(own, agenttool.Text("under way"), func(context.Context) (agenttool.Result, error) {
+			return agenttool.Result{Details: partialRecord{Done: 3}}, errors.New("stopped at 3")
+		})
+	})
+	srv, err := NewServer("owned", "0", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ss.Close() }()
+	r, err := mcpclient.Connect(ctx, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+
+	res, err := remoteTool(t, r, "owned").Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)})
+	if err == nil || !strings.Contains(err.Error(), "stopped at 3") {
+		t.Fatalf("err = %v, want the task's error", err)
+	}
+	if rec, rerr := agenttool.RecordOf(res.Details); rerr != nil || rec == nil || rec.NS != "test:partial" || string(rec.Data) != `{"done":3}` {
+		t.Fatalf("record %+v, %v; want the partial record the task kept", rec, rerr)
+	}
+}
+
 func TestTaskPanicIsFailed(t *testing.T) {
 	f := newTasksFixture(t)
 	r := f.connect(t, mcpclient.WithTasks())
