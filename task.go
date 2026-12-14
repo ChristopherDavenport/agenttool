@@ -60,10 +60,12 @@ type TaskState struct {
 	TTL time.Duration
 	// Result is the call's result, on a completed task only.
 	Result *Result
-	// Err is why the task failed, on a failed task. On a handle that
-	// stopped following its task before the task ended, Err wraps
-	// [ErrTaskDetached] and Status is the last status the handle saw,
-	// which is not terminal: the task may go on at its owner.
+	// Err is, for a failed task, why it failed; for a completed task, the
+	// error its work returned beside its error result, nil when the work
+	// succeeded. On a handle that stopped following its task before the
+	// task ended, Err wraps [ErrTaskDetached] and Status is the last
+	// status the handle saw, which is not terminal: the task may go on at
+	// its owner.
 	Err error
 	// Questions are what the task waits on, keyed by an id unique over
 	// the task's life, on a task whose status is input required only.
@@ -488,7 +490,7 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 			r := ErrorResult(err)
 			r.Details = res.Details
 			r.Terminate = res.Terminate
-			s.Status, s.Result = TaskCompleted, &r
+			s.Status, s.Result, s.Err = TaskCompleted, &r, err
 		default:
 			s.Status, s.Result = TaskCompleted, &res
 		}

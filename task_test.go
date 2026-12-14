@@ -84,6 +84,10 @@ func TestATaskThatErrsIsCompletedWithTheErrorResult(t *testing.T) {
 	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.Text, "no such file") {
 		t.Fatalf("state %+v", st)
 	}
+	// The error the work returned is on the state too, beside the result.
+	if st.Err == nil || st.Err.Error() != "no such file" {
+		t.Errorf("err = %v, want the work's error on a completed task", st.Err)
+	}
 }
 
 // TestATaskThatErrsKeepsItsDetails: a work function that returns a record

@@ -25,12 +25,16 @@ versions may break the API.
   `TaskOutputMetaKey`. mcpclient gives a handle on such a task an
   `agenttool.TaskOutput` that reads the resource from the offset asked;
   a task the server does not mark is unchanged.
-- Fixed: a task whose work returns a record beside its error keeps the
-  record in the error result's Details, as a call run inline does. It was
-  dropped.
+- Fixed: a task whose work returns a record and Terminate beside its error
+  keeps both in the error result, as a call run inline does. The record
+  and Terminate were dropped.
 - Fixed: mcpserver serves a failed task's result as `isError` with the
   tool's record in `_meta`, on `tasks/get`. The record used to be dropped
   before it got there, on the root's side.
+- Changed: `TaskState.Err` on a completed task is the error its work
+  returned beside its error result, nil when the work succeeded. It was set
+  only on a failed task. A reader that takes `Err != nil` to mean failed
+  checks `Status` too.
 
 ## v0.0.37 - 2026-12-11
 
