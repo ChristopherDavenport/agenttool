@@ -35,6 +35,11 @@ func taskTools(release <-chan struct{}) []agenttool.Tool {
 				return agenttool.Result{}, errors.New("disk on fire")
 			})
 		}),
+		agenttool.NewFunc("partial", "a tool error with a record", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+			return agenttool.RunAsTask(ctx, immediate, func(context.Context) (agenttool.Result, error) {
+				return agenttool.Result{Details: partialRecord{Done: 3}}, errors.New("stopped at 3")
+			})
+		}),
 		agenttool.NewFunc("panics", "a failed task", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
 			return agenttool.RunAsTask(ctx, immediate, func(context.Context) (agenttool.Result, error) {
 				panic("boom")
@@ -63,6 +68,13 @@ func taskTools(release <-chan struct{}) []agenttool.Tool {
 		}),
 	}
 }
+
+// partialRecord is what a failing task's work returns beside its error.
+type partialRecord struct {
+	Done int `json:"done"`
+}
+
+func (partialRecord) RecordNS() string { return "test:partial" }
 
 type tasksFixture struct {
 	srv     *sdk.Server
@@ -173,6 +185,64 @@ func TestTaskToolErrorIsCompletedWithAnError(t *testing.T) {
 	var ctr sdk.CallToolResult
 	if err := json.Unmarshal(f.ts.wire(gst, true).Result, &ctr); err != nil || !ctr.IsError || ctr.Content[0].(*sdk.TextContent).Text != "disk on fire" {
 		t.Fatalf("wire result %+v %v", ctr, err)
+	}
+}
+
+// TestTaskErrorWithItsRecordOverMCP: a task whose work returns a record
+// beside its error ends completed with the error. On the wire, tasks/get
+// says isError with the record in the result's _meta, and the client's
+// end carries the record too.
+func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
+	f := newTasksFixture(t)
+	r := f.connect(t, mcpclient.WithTasks())
+	res := callTask(t, r, "partial")
+	st := taskEnd(t, res.Task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.String(), "stopped at 3") {
+		t.Fatalf("end %+v", st)
+	}
+	if rec, err := agenttool.RecordOf(st.Result.Details); err != nil || rec == nil || rec.NS != "test:partial" || string(rec.Data) != `{"done":3}` {
+		t.Fatalf("client record %+v, %v", rec, err)
+	}
+
+	// tasks/get from a raw client that declares the extension, as a
+	// client that takes tasks does.
+	ctx := context.Background()
+	st2, ct := sdk.NewInMemoryTransports()
+	ss, err := f.srv.Connect(ctx, st2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ss.Close() }()
+	c := sdk.NewClient(&sdk.Implementation{Name: "raw", Version: "0"}, nil)
+	if err := sdk.AddSendingCustomMethod[*taskParams, *taskResult](c, TasksGetMethod); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+	caps := map[string]any{"extensions": map[string]any{TasksExtension: map[string]any{}}}
+	got, err := sdk.CallCustomMethod[*taskParams, *taskResult](ctx, cs, TasksGetMethod, &taskParams{
+		ParamsBase: sdk.ParamsBase{Meta: sdk.Meta{sdk.MetaKeyClientCapabilities: caps}},
+		TaskID:     res.Task.ID(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctr sdk.CallToolResult
+	if err := json.Unmarshal(got.Result, &ctr); err != nil {
+		t.Fatal(err)
+	}
+	if !ctr.IsError {
+		t.Errorf("tasks/get result is not isError: %+v", ctr)
+	}
+	if len(ctr.Content) != 1 || ctr.Content[0].(*sdk.TextContent).Text != "stopped at 3" {
+		t.Errorf("content %+v, want the error text", ctr.Content)
+	}
+	rec, ok := ctr.Meta[RecordMetaKey].(map[string]any)
+	if !ok || rec["ns"] != "test:partial" || rec["data"] != `{"done":3}` {
+		t.Errorf("record meta %+v, want the partial record", ctr.Meta[RecordMetaKey])
 	}
 }
 

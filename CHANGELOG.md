@@ -28,6 +28,9 @@ versions may break the API.
 - Fixed: a task whose work returns a record beside its error keeps the
   record in the error result's Details, as a call run inline does. It was
   dropped.
+- Fixed: mcpserver serves a failed task's result as `isError` with the
+  tool's record in `_meta`, on `tasks/get`. The record used to be dropped
+  before it got there, on the root's side.
 
 ## v0.0.37 - 2026-12-11
 
