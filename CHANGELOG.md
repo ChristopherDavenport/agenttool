@@ -31,6 +31,9 @@ versions may break the API.
 - Fixed: mcpserver serves a failed task's result as `isError` with the
   tool's record in `_meta`, on `tasks/get`. The record used to be dropped
   before it got there, on the root's side.
+- Fixed: mcpserver's `tasks/get` says `isError` for a task whose work
+  returned an error, whichever way the task was started. A task started
+  directly on `TaskServer.Tasks()` said success.
 - Fixed: mcpserver says `isError`, with the record in `_meta`, when a tool
   whose task ended with an error is waited for inline by a client that
   takes no tasks. It said success.

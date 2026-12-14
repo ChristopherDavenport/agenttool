@@ -204,15 +204,30 @@ func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 		t.Fatalf("client record %+v, %v", rec, err)
 	}
 
-	// tasks/get from a raw client that declares the extension, as a
-	// client that takes tasks does.
+	ctr := f.getOverMCP(t, res.Task.ID())
+	if !ctr.IsError {
+		t.Errorf("tasks/get result is not isError: %+v", ctr)
+	}
+	if len(ctr.Content) != 1 || ctr.Content[0].(*sdk.TextContent).Text != "stopped at 3" {
+		t.Errorf("content %+v, want the error text", ctr.Content)
+	}
+	rec, ok := ctr.Meta[RecordMetaKey].(map[string]any)
+	if !ok || rec["ns"] != "test:partial" || rec["data"] != `{"done":3}` {
+		t.Errorf("record meta %+v, want the partial record", ctr.Meta[RecordMetaKey])
+	}
+}
+
+// getOverMCP is the result of tasks/get for task id, read from a raw client
+// that declares the extension, as a client that takes tasks does.
+func (f *tasksFixture) getOverMCP(t *testing.T, id string) sdk.CallToolResult {
+	t.Helper()
 	ctx := context.Background()
-	st2, ct := sdk.NewInMemoryTransports()
-	ss, err := f.srv.Connect(ctx, st2, nil)
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := f.srv.Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ss.Close() }()
+	t.Cleanup(func() { _ = ss.Close() })
 	c := sdk.NewClient(&sdk.Implementation{Name: "raw", Version: "0"}, nil)
 	if err := sdk.AddSendingCustomMethod[*taskParams, *taskResult](c, TasksGetMethod); err != nil {
 		t.Fatal(err)
@@ -221,11 +236,11 @@ func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cs.Close() }()
+	t.Cleanup(func() { _ = cs.Close() })
 	caps := map[string]any{"extensions": map[string]any{TasksExtension: map[string]any{}}}
 	got, err := sdk.CallCustomMethod[*taskParams, *taskResult](ctx, cs, TasksGetMethod, &taskParams{
 		ParamsBase: sdk.ParamsBase{Meta: sdk.Meta{sdk.MetaKeyClientCapabilities: caps}},
-		TaskID:     res.Task.ID(),
+		TaskID:     id,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +249,25 @@ func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 	if err := json.Unmarshal(got.Result, &ctr); err != nil {
 		t.Fatal(err)
 	}
+	return ctr
+}
+
+// TestDirectTaskErrorIsIsErrorOverMCP: a task started on the server's own
+// store, not by a tool under a tools/call, whose work returns an error is
+// served by tasks/get as isError with its record, as one a tool started is.
+func TestDirectTaskErrorIsIsErrorOverMCP(t *testing.T) {
+	f := newTasksFixture(t)
+	task, err := f.ts.Tasks().Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+		return agenttool.Result{Details: partialRecord{Done: 3}}, errors.New("stopped at 3")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := taskEnd(t, task)
+	if st.Status != agenttool.TaskCompleted || st.Err == nil {
+		t.Fatalf("end %+v, want completed with its error", st)
+	}
+	ctr := f.getOverMCP(t, task.ID())
 	if !ctr.IsError {
 		t.Errorf("tasks/get result is not isError: %+v", ctr)
 	}
