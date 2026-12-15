@@ -233,7 +233,9 @@ working ──► input_required ──► working
 
 **Completed versus failed** follows MCP. A tool that returns an error
 has *completed*: the call ran, and its result is the error result, the
-same `Error: ...` output RFC 0001 gives a call that is not a task.
+same `Error: ...` output RFC 0001 gives a call that is not a task. A
+completed task whose work returned an error carries that error beside its
+error result, so a reader tells failed from completed by the status.
 *Failed* is for work that produced no result at all: it panicked, it
 was lost with the process that ran it, it expired, or the transport to
 its owner failed.

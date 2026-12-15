@@ -35,6 +35,11 @@ func taskTools(release <-chan struct{}) []agenttool.Tool {
 				return agenttool.Result{}, errors.New("disk on fire")
 			})
 		}),
+		agenttool.NewFunc("partial", "a tool error with a record", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+			return agenttool.RunAsTask(ctx, immediate, func(context.Context) (agenttool.Result, error) {
+				return agenttool.Result{Details: partialRecord{Done: 3}}, errors.New("stopped at 3")
+			})
+		}),
 		agenttool.NewFunc("panics", "a failed task", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
 			return agenttool.RunAsTask(ctx, immediate, func(context.Context) (agenttool.Result, error) {
 				panic("boom")
@@ -63,6 +68,13 @@ func taskTools(release <-chan struct{}) []agenttool.Tool {
 		}),
 	}
 }
+
+// partialRecord is what a failing task's work returns beside its error.
+type partialRecord struct {
+	Done int `json:"done"`
+}
+
+func (partialRecord) RecordNS() string { return "test:partial" }
 
 type tasksFixture struct {
 	srv     *sdk.Server
@@ -173,6 +185,136 @@ func TestTaskToolErrorIsCompletedWithAnError(t *testing.T) {
 	var ctr sdk.CallToolResult
 	if err := json.Unmarshal(f.ts.wire(gst, true).Result, &ctr); err != nil || !ctr.IsError || ctr.Content[0].(*sdk.TextContent).Text != "disk on fire" {
 		t.Fatalf("wire result %+v %v", ctr, err)
+	}
+}
+
+// TestTaskErrorWithItsRecordOverMCP: a task whose work returns a record
+// beside its error ends completed with the error. On the wire, tasks/get
+// says isError with the record in the result's _meta, and the client's
+// end carries the record too.
+func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
+	f := newTasksFixture(t)
+	r := f.connect(t, mcpclient.WithTasks())
+	res := callTask(t, r, "partial")
+	st := taskEnd(t, res.Task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.String(), "stopped at 3") {
+		t.Fatalf("end %+v", st)
+	}
+	if rec, err := agenttool.RecordOf(st.Result.Details); err != nil || rec == nil || rec.NS != "test:partial" || string(rec.Data) != `{"done":3}` {
+		t.Fatalf("client record %+v, %v", rec, err)
+	}
+
+	ctr := f.getOverMCP(t, res.Task.ID())
+	if !ctr.IsError {
+		t.Errorf("tasks/get result is not isError: %+v", ctr)
+	}
+	if len(ctr.Content) != 1 || ctr.Content[0].(*sdk.TextContent).Text != "stopped at 3" {
+		t.Errorf("content %+v, want the error text", ctr.Content)
+	}
+	rec, ok := ctr.Meta[RecordMetaKey].(map[string]any)
+	if !ok || rec["ns"] != "test:partial" || rec["data"] != `{"done":3}` {
+		t.Errorf("record meta %+v, want the partial record", ctr.Meta[RecordMetaKey])
+	}
+}
+
+// getOverMCP is the result of tasks/get for task id, read from a raw client
+// that declares the extension, as a client that takes tasks does.
+func (f *tasksFixture) getOverMCP(t *testing.T, id string) sdk.CallToolResult {
+	t.Helper()
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := f.srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	c := sdk.NewClient(&sdk.Implementation{Name: "raw", Version: "0"}, nil)
+	if err := sdk.AddSendingCustomMethod[*taskParams, *taskResult](c, TasksGetMethod); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	caps := map[string]any{"extensions": map[string]any{TasksExtension: map[string]any{}}}
+	got, err := sdk.CallCustomMethod[*taskParams, *taskResult](ctx, cs, TasksGetMethod, &taskParams{
+		ParamsBase: sdk.ParamsBase{Meta: sdk.Meta{sdk.MetaKeyClientCapabilities: caps}},
+		TaskID:     id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctr sdk.CallToolResult
+	if err := json.Unmarshal(got.Result, &ctr); err != nil {
+		t.Fatal(err)
+	}
+	return ctr
+}
+
+// TestDirectTaskErrorIsIsErrorOverMCP: a task started on the server's own
+// store, not by a tool under a tools/call, whose work returns an error is
+// served by tasks/get as isError with its record, as one a tool started is.
+func TestDirectTaskErrorIsIsErrorOverMCP(t *testing.T) {
+	f := newTasksFixture(t)
+	task, err := f.ts.Tasks().Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+		return agenttool.Result{Details: partialRecord{Done: 3}}, errors.New("stopped at 3")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := taskEnd(t, task)
+	if st.Status != agenttool.TaskCompleted || st.Err == nil {
+		t.Fatalf("end %+v, want completed with its error", st)
+	}
+	ctr := f.getOverMCP(t, task.ID())
+	if !ctr.IsError {
+		t.Errorf("tasks/get result is not isError: %+v", ctr)
+	}
+	if len(ctr.Content) != 1 || ctr.Content[0].(*sdk.TextContent).Text != "stopped at 3" {
+		t.Errorf("content %+v, want the error text", ctr.Content)
+	}
+	rec, ok := ctr.Meta[RecordMetaKey].(map[string]any)
+	if !ok || rec["ns"] != "test:partial" || rec["data"] != `{"done":3}` {
+		t.Errorf("record meta %+v, want the partial record", ctr.Meta[RecordMetaKey])
+	}
+}
+
+// TestInlineWaitOnAFailedTaskIsAnError: a tool that runs its work as a
+// task of its own store, called by a client that takes no tasks, has the
+// server wait for the task. A task that ended with an error is isError on
+// the wire with the record in _meta, as tasks/get says it, and the client
+// reads it as the failed call it is.
+func TestInlineWaitOnAFailedTaskIsAnError(t *testing.T) {
+	owned := agenttool.NewFunc("owned", "runs its work as a task of its own store", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+		own := agenttool.ContextWithTasks(ctx, &agenttool.LocalTasks{})
+		return agenttool.RunAsTask(own, agenttool.Text("under way"), func(context.Context) (agenttool.Result, error) {
+			return agenttool.Result{Details: partialRecord{Done: 3}}, errors.New("stopped at 3")
+		})
+	})
+	srv, err := NewServer("owned", "0", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ss.Close() }()
+	r, err := mcpclient.Connect(ctx, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+
+	res, err := remoteTool(t, r, "owned").Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)})
+	if err == nil || !strings.Contains(err.Error(), "stopped at 3") {
+		t.Fatalf("err = %v, want the task's error", err)
+	}
+	if rec, rerr := agenttool.RecordOf(res.Details); rerr != nil || rec == nil || rec.NS != "test:partial" || string(rec.Data) != `{"done":3}` {
+		t.Fatalf("record %+v, %v; want the partial record the task kept", rec, rerr)
 	}
 }
 

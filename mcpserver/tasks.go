@@ -98,17 +98,11 @@ type TaskServer struct {
 	local *agenttool.LocalTasks
 
 	mu sync.Mutex
-	// toolErr is the error of the work of a task that returned one, by
-	// task id: [agenttool.LocalTasks] keeps it only as the text of an
-	// error result, and MCP says isError.
-	toolErr map[string]*taskOutcome
 	// asked keeps the MCP form of each question a task asked, by task id
 	// and key, so a URL question keeps its elicitation id across reads
 	// and an answer is checked against what was asked.
 	asked map[string]question
 }
-
-type taskOutcome struct{ err error }
 
 // AddTasks serves MCP Tasks on s for the tools mcpserver serves there.
 // A tools/call whose client declared [TasksExtension] in the request's
@@ -137,10 +131,9 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 		o.PollInterval = DefaultTaskPollInterval
 	}
 	ts := &TaskServer{
-		opts:    o,
-		local:   &agenttool.LocalTasks{TTL: o.TTL, AskThroughTask: true},
-		toolErr: map[string]*taskOutcome{},
-		asked:   map[string]question{},
+		opts:  o,
+		local: &agenttool.LocalTasks{TTL: o.TTL, AskThroughTask: true},
+		asked: map[string]question{},
 	}
 	if o.KeepOutput {
 		ts.local.KeepOutput = DefaultTaskOutputBytes
@@ -315,6 +308,12 @@ func callResultOf(ctx context.Context, res agenttool.Result, err error) *sdk.Cal
 	switch {
 	case err != nil:
 		return errorResult(err)
+	case st.Status == agenttool.TaskCompleted && st.Result != nil && st.Err != nil:
+		// The work's error, with the record its error result kept: isError
+		// as tasks/get says it, the record in _meta.
+		out := errorResult(st.Err)
+		out.Meta = recordMeta(st.Result.Details)
+		return out
 	case st.Status == agenttool.TaskCompleted && st.Result != nil:
 		return resultOf(*st.Result, nil)
 	case st.Status == agenttool.TaskCancelled:
@@ -337,24 +336,15 @@ func declaresTasks(caps *sdk.ClientCapabilities) bool {
 }
 
 // serverTasks is the [agenttool.Tasks] a tool finds under a tools/call
-// that takes tasks: [agenttool.LocalTasks], keeping the work's error.
+// that takes tasks: [agenttool.LocalTasks], whose tasks expire once their
+// TTL has passed.
 type serverTasks struct{ ts *TaskServer }
 
 func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttool.Task, error) {
-	out := &taskOutcome{}
-	t, err := s.ts.local.Start(ctx, func(ctx context.Context) (agenttool.Result, error) {
-		res, err := fn(ctx)
-		if err != nil && ctx.Err() == nil {
-			out.err = err
-		}
-		return res, err
-	})
+	t, err := s.ts.local.Start(ctx, fn)
 	if err != nil {
 		return nil, err
 	}
-	s.ts.mu.Lock()
-	s.ts.toolErr[t.ID()] = out
-	s.ts.mu.Unlock()
 	go s.ts.expire(t)
 	return t, nil
 }
@@ -369,7 +359,6 @@ func (ts *TaskServer) expire(t agenttool.Task) {
 func (ts *TaskServer) forget(id string) {
 	ts.local.Forget(id)
 	ts.mu.Lock()
-	delete(ts.toolErr, id)
 	for k := range ts.asked {
 		if strings.HasPrefix(k, id+"/") {
 			delete(ts.asked, k)
@@ -487,12 +476,11 @@ func (ts *TaskServer) wire(st agenttool.TaskState, full bool) wireTask {
 	switch st.Status {
 	case agenttool.TaskCompleted:
 		var ctr *sdk.CallToolResult
-		ts.mu.Lock()
-		out := ts.toolErr[st.ID]
-		ts.mu.Unlock()
 		switch {
-		case out != nil && out.err != nil:
-			ctr = errorResult(out.err)
+		case st.Err != nil:
+			// The work's error, isError as MCP says it, with the record its
+			// error result kept.
+			ctr = errorResult(st.Err)
 			if st.Result != nil {
 				ctr.Meta = recordMeta(st.Result.Details)
 			}

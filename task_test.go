@@ -84,6 +84,33 @@ func TestATaskThatErrsIsCompletedWithTheErrorResult(t *testing.T) {
 	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.Text, "no such file") {
 		t.Fatalf("state %+v", st)
 	}
+	// The error the work returned is on the state too, beside the result.
+	if st.Err == nil || st.Err.Error() != "no such file" {
+		t.Errorf("err = %v, want the work's error on a completed task", st.Err)
+	}
+}
+
+// TestATaskThatErrsKeepsItsDetails: a work function that returns a record
+// (and Terminate) beside its error ends the task completed with the error
+// result, which keeps both, as the same call run inline does.
+func TestATaskThatErrsKeepsItsDetails(t *testing.T) {
+	type partial struct{ Done int }
+	task, _ := (&agenttool.LocalTasks{}).Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+		return agenttool.Result{Details: partial{Done: 3}, Terminate: true}, errors.New("stopped at 3")
+	})
+	st := waitDone(t, task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil {
+		t.Fatalf("state %+v", st)
+	}
+	if !strings.Contains(st.Result.Output.Text, "stopped at 3") {
+		t.Errorf("output %q, want the error", st.Result.Output.Text)
+	}
+	if got, ok := st.Result.Details.(partial); !ok || got.Done != 3 {
+		t.Errorf("details %#v, want the record the work returned", st.Result.Details)
+	}
+	if !st.Result.Terminate {
+		t.Errorf("terminate dropped from the error result")
+	}
 }
 
 func TestATaskThatPanicsHasFailed(t *testing.T) {

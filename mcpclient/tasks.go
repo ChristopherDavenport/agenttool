@@ -337,6 +337,19 @@ func (s *Remote) taskCallResult(ctx context.Context, res *sdk.CallToolResult, wt
 		}
 		switch st.Status {
 		case agenttool.TaskCompleted:
+			if st.Err != nil {
+				// The tool's error: the result and error a call that ran in
+				// place returns for an isError result, its record kept as
+				// Details and the error's text as the error.
+				var details any
+				if st.Result != nil {
+					details = st.Result.Details
+				}
+				return agenttool.Result{Details: details}, st.Err
+			}
+			if st.Result == nil {
+				return agenttool.Result{}, nil
+			}
 			return *st.Result, nil
 		case agenttool.TaskCancelled:
 			return agenttool.Result{}, fmt.Errorf("mcp: task %s was cancelled", wt.TaskID)
@@ -609,10 +622,12 @@ func stateOf(wt wireTask) agenttool.TaskState {
 		}
 		r, err := ResultOf(&ctr)
 		if err != nil {
-			// A tool error is a completed task whose result is the error.
+			// A tool error is a completed task whose result is the error, and
+			// whose Err is that error, as the work's own task says it.
 			er := agenttool.ErrorResult(err)
 			er.Details = r.Details
 			r = er
+			st.Err = err
 		}
 		st.Result = &r
 	case agenttool.TaskFailed:
