@@ -39,6 +39,14 @@ const (
 // runs.
 const ImmediateResponseMetaKey = "io.modelcontextprotocol/model-immediate-response"
 
+// TaskOutputMetaKey is the _meta key of a task's result, the
+// CreateTaskResult and a tasks/get result, under which a server that
+// keeps the task's output names the URI it is read at, with no query.
+// A handle on such a task is an [agenttool.TaskOutput] reading that
+// resource from an offset. mcpserver writes it; its copy is byte for
+// byte this.
+const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
+
 // TaskMetaKey is the _meta key under which the rewritten reply to a
 // tools/call carries the CreateTaskResult the server sent, as it came.
 // It never crosses the wire: the client's transport puts it there,
@@ -315,7 +323,7 @@ func (s *Remote) markNoTasks(ctx context.Context, params *sdk.CallToolParams) {
 // task: with a [agenttool.Tasks] on ctx, the immediate response and the
 // handle; without one, the task's own end, waited for here.
 func (s *Remote) taskCallResult(ctx context.Context, res *sdk.CallToolResult, wt wireTask, imm string) (agenttool.Result, error) {
-	t := s.newRemoteTask(wt)
+	t := s.newRemoteTask(wt, res.Meta)
 	if _, ok := agenttool.TasksFrom(ctx); !ok {
 		select {
 		case <-t.Done():
@@ -329,9 +337,22 @@ func (s *Remote) taskCallResult(ctx context.Context, res *sdk.CallToolResult, wt
 		}
 		switch st.Status {
 		case agenttool.TaskCompleted:
+			if st.Err != nil {
+				// The tool's error: the result and error a call that ran in
+				// place returns for an isError result, its record kept as
+				// Details and the error's text as the error.
+				var details any
+				if st.Result != nil {
+					details = st.Result.Details
+				}
+				return agenttool.Result{Details: details}, st.Err
+			}
+			if st.Result == nil {
+				return agenttool.Result{}, nil
+			}
 			return *st.Result, nil
 		case agenttool.TaskCancelled:
-			return agenttool.Result{}, fmt.Errorf("mcp: task %s was cancelled", t.id)
+			return agenttool.Result{}, fmt.Errorf("mcp: task %s was cancelled", wt.TaskID)
 		default:
 			return agenttool.Result{}, st.Err
 		}
@@ -356,7 +377,7 @@ func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, err
 	if !s.opts.tasks {
 		return nil, agenttool.ErrTaskLost
 	}
-	wt, err := s.getTask(ctx, id)
+	wt, meta, err := s.getTask(ctx, id)
 	if err != nil {
 		var we *jsonrpc.Error
 		if errors.As(err, &we) && we.Code == tasksCodeLost {
@@ -364,15 +385,16 @@ func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, err
 		}
 		return nil, err
 	}
-	return s.newRemoteTask(wt), nil
+	return s.newRemoteTask(wt, meta), nil
 }
 
-func (s *Remote) getTask(ctx context.Context, id string) (wireTask, error) {
+// getTask reads the task, with the _meta of its result.
+func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, error) {
 	res, err := sdk.CallCustomMethod[*taskParams, *taskResult](withTaskName(ctx, id), s.Session(), TasksGetMethod, &taskParams{TaskID: id})
 	if err != nil {
-		return wireTask{}, err
+		return wireTask{}, nil, err
 	}
-	return res.wireTask, nil
+	return res.wireTask, res.Meta, nil
 }
 
 // The handle on a server's task.
@@ -392,7 +414,9 @@ type remoteTask struct {
 	ended    bool
 }
 
-func (s *Remote) newRemoteTask(wt wireTask) *remoteTask {
+// newRemoteTask is the handle on the task wt, from a result whose _meta
+// is meta: one that names its output is a [remoteOutputTask].
+func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
 	t := &remoteTask{s: s, id: wt.TaskID, done: make(chan struct{}), kick: make(chan struct{}, 1)}
 	t.set(wt, true)
 	// A seed that is already terminal carries no result: read it at once.
@@ -400,7 +424,30 @@ func (s *Remote) newRemoteTask(wt wireTask) *remoteTask {
 		t.kick <- struct{}{}
 	}
 	go t.poll(s.tasksCtx)
+	if uri, ok := meta[TaskOutputMetaKey].(string); ok && uri != "" {
+		return &remoteOutputTask{remoteTask: t, uri: uri}
+	}
 	return t
+}
+
+// remoteOutputTask is a remote task whose server keeps its output. It
+// adds [agenttool.TaskOutput], and keeps the other properties of the
+// handle, which it promotes.
+type remoteOutputTask struct {
+	*remoteTask
+	uri string
+}
+
+// Output implements [agenttool.TaskOutput]: the output from since, read
+// as the server's resource from that offset. A server that no longer
+// keeps since answers from the first byte it keeps, which the offset of
+// the text it returns says.
+func (t *remoteOutputTask) Output(ctx context.Context, since int64) ([]byte, int64, error) {
+	data, offset, err := readBlob(ctx, t.s.Session(), t.uri, max(since, 0))
+	if err != nil {
+		return nil, 0, fmt.Errorf("mcp: task %s: output: %w", t.id, err)
+	}
+	return data, offset + int64(len(data)), nil
 }
 
 func (t *remoteTask) ID() string            { return t.id }
@@ -498,7 +545,7 @@ func (t *remoteTask) poll(ctx context.Context) {
 // other than the server not knowing the task is taken as passing, and
 // the task polled again.
 func (t *remoteTask) fetch(ctx context.Context) bool {
-	wt, err := t.s.getTask(ctx, t.id)
+	wt, _, err := t.s.getTask(ctx, t.id)
 	if err != nil {
 		var we *jsonrpc.Error
 		if errors.As(err, &we) && we.Code == tasksCodeLost {
@@ -516,7 +563,7 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 	if t.isEnded() {
 		return t.snapshot(), nil
 	}
-	wt, err := t.s.getTask(ctx, t.id)
+	wt, _, err := t.s.getTask(ctx, t.id)
 	if err != nil {
 		var we *jsonrpc.Error
 		if errors.As(err, &we) && we.Code == tasksCodeLost {
@@ -575,10 +622,12 @@ func stateOf(wt wireTask) agenttool.TaskState {
 		}
 		r, err := ResultOf(&ctr)
 		if err != nil {
-			// A tool error is a completed task whose result is the error.
+			// A tool error is a completed task whose result is the error, and
+			// whose Err is that error, as the work's own task says it.
 			er := agenttool.ErrorResult(err)
 			er.Details = r.Details
 			r = er
+			st.Err = err
 		}
 		st.Result = &r
 	case agenttool.TaskFailed:
@@ -612,4 +661,5 @@ func stateOf(wt wireTask) agenttool.TaskState {
 var (
 	_ agenttool.Task         = (*remoteTask)(nil)
 	_ agenttool.TaskAnswerer = (*remoteTask)(nil)
+	_ agenttool.TaskOutput   = (*remoteOutputTask)(nil)
 )

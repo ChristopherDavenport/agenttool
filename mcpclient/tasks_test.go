@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -124,6 +126,74 @@ func TestTasksCallReturnsATask(t *testing.T) {
 	}
 	if _, ok := st.Result.Details.(*sdk.CallToolResult); !ok {
 		t.Fatalf("final details %T", st.Result.Details)
+	}
+}
+
+// failingToolCall calls a tool that fails with a record, from a client
+// that takes no tasks. With alwaysTask the server answers the call with a
+// task, which the client waits for inline; without, the call is answered
+// in place.
+func failingToolCall(t *testing.T, alwaysTask bool) (agenttool.Result, error) {
+	t.Helper()
+	var opts []tasksServerOption
+	if alwaysTask {
+		opts = append(opts, withAlwaysTask())
+	}
+	srv := newTasksServer(t, make(chan struct{}), make(chan bool, 16), opts...)
+	srv.AddTool(&sdk.Tool{Name: "fail", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			return &sdk.CallToolResult{
+				IsError: true,
+				Content: []sdk.Content{&sdk.TextContent{Text: "disk on fire"}},
+				Meta:    sdk.Meta{RecordMetaKey: map[string]any{"ns": "test:partial", "data": `{"done":3}`}},
+			}, nil
+		})
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	// WithTasks, with no harness taking tasks on the call: the client marks
+	// the call as one that takes none.
+	r, err := Connect(ctx, ct, WithTasks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	for _, tl := range r.Tools() {
+		if tl.Name() == "fail" {
+			return tl.Execute(context.Background(), agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)})
+		}
+	}
+	t.Fatal("no fail tool")
+	return agenttool.Result{}, nil
+}
+
+// TestAFailedToolIsTheSameAsATaskOrInPlace: a failed call that the server
+// answers with a task, which the client waits for inline, gives the same
+// Go values as the same call answered in place: the same error, and the
+// same result with the record as its Details.
+func TestAFailedToolIsTheSameAsATaskOrInPlace(t *testing.T) {
+	inPlace, errInPlace := failingToolCall(t, false)
+	asTask, errTask := failingToolCall(t, true)
+	if errInPlace == nil || !strings.Contains(errInPlace.Error(), "disk on fire") {
+		t.Fatalf("in place: err = %v, want the tool's error", errInPlace)
+	}
+	if errTask == nil || errTask.Error() != errInPlace.Error() {
+		t.Fatalf("as a task: err = %v, want the same error as in place (%v)", errTask, errInPlace)
+	}
+	// The SDK result a RemoteRecord keeps differs by the serverInfo the SDK
+	// adds to a response's _meta on the wire, which a stored result does not
+	// carry, so the record is compared by what the tool wrote.
+	if !reflect.DeepEqual(asTask.Output, inPlace.Output) || asTask.Terminate != inPlace.Terminate || asTask.Task != nil || inPlace.Task != nil {
+		t.Errorf("as a task: result %#v, want the in-place result %#v", asTask, inPlace)
+	}
+	a, aok := asTask.Details.(RemoteRecord)
+	b, bok := inPlace.Details.(RemoteRecord)
+	if !aok || !bok || a.NS != b.NS || string(a.Data) != string(b.Data) || a.Result == nil || !a.Result.IsError {
+		t.Errorf("as a task: details %#v, want the in-place record %#v", asTask.Details, inPlace.Details)
 	}
 }
 

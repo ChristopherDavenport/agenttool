@@ -124,11 +124,30 @@ func declaresTasks(req *sdk.CallToolRequest) bool {
 	return ok
 }
 
+// tasksServerOption changes what newTasksServer does.
+type tasksServerOption func(*tasksServerConfig)
+
+type tasksServerConfig struct {
+	alwaysTask bool
+}
+
+// withAlwaysTask makes every tools/call a task, whether or not its caller
+// declared Tasks. A client that takes no tasks has the extension stripped
+// from its requests, so this is how a test gets a task answered to a
+// caller that waits for it inline.
+func withAlwaysTask() tasksServerOption {
+	return func(c *tasksServerConfig) { c.alwaysTask = true }
+}
+
 // newTasksServer serves "slow", which waits for release (or its
 // context), and answers a client that declared Tasks with a task
 // instead. Each call reports on sawCaps whether it declared Tasks.
-func newTasksServer(t *testing.T, release <-chan struct{}, sawCaps chan<- bool) *sdk.Server {
+func newTasksServer(t *testing.T, release <-chan struct{}, sawCaps chan<- bool, opts ...tasksServerOption) *sdk.Server {
 	t.Helper()
+	var cfg tasksServerConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	caps := &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}}
 	caps.AddExtension(TasksExtension, nil)
 	srv := sdk.NewServer(&sdk.Implementation{Name: "tasks-test-server", Version: "0"}, &sdk.ServerOptions{Capabilities: caps})
@@ -154,7 +173,7 @@ func newTasksServer(t *testing.T, release <-chan struct{}, sawCaps chan<- bool) 
 			case sawCaps <- declared:
 			default:
 			}
-			if !declared {
+			if !declared && !cfg.alwaysTask {
 				return next(ctx, method, req)
 			}
 			wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))

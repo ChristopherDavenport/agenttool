@@ -5,6 +5,46 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: mcpserver `AddBlobTemplate`, a blob served under a URI template
+  the server advertises and read from an offset. A read of
+  `...?offset=N&limit=M` returns the bytes from N as a blob, with `_meta`
+  for the offset its first byte is at (later than N when the source no
+  longer keeps the bytes before it), all the bytes written so far and
+  whether they are final (`BlobOffsetMetaKey`, `BlobSizeMetaKey`,
+  `BlobDoneMetaKey`).
+  `BlobSource` and `BlobSourceFunc` are its source side. It is not tied
+  to tasks.
+- Added: a task's output over MCP, experimental (RFC 0002, draft 0.6).
+  mcpserver `TasksOptions.KeepOutput` keeps each task's output, the
+  newest `DefaultTaskOutputBytes`, and serves it at
+  `TaskOutputURITemplate`, `agenttool://tasks/{taskId}/output{?offset,limit}`,
+  which a server with it advertises in resources/templates/list. A
+  task's `tasks/get` and `CreateTaskResult` `_meta` names that URI under
+  `TaskOutputMetaKey`. mcpclient gives a handle on such a task an
+  `agenttool.TaskOutput` that reads the resource from the offset asked;
+  a task the server does not mark is unchanged.
+- Fixed: a task whose work returns a record and Terminate beside its error
+  keeps both in the error result, as a call run inline does. The record
+  and Terminate were dropped.
+- Fixed: mcpserver serves a failed task's result as `isError` with the
+  tool's record in `_meta`, on `tasks/get`. The record used to be dropped
+  before it got there, on the root's side.
+- Fixed: mcpserver's `tasks/get` says `isError` for a task whose work
+  returned an error, whichever way the task was started. A task started
+  directly on `TaskServer.Tasks()` said success.
+- Fixed: mcpserver says `isError`, with the record in `_meta`, when a tool
+  whose task ended with an error is waited for inline by a client that
+  takes no tasks. It said success.
+- Fixed: mcpclient returns a failed tool's error and its record as Details
+  when the server answered the call with a task the client waited for
+  inline, as a call answered in place does. It returned no error.
+- Changed: `TaskState.Err` on a completed task is the error its work
+  returned beside its error result, nil when the work succeeded. It was set
+  only on a failed task. A reader that takes `Err != nil` to mean failed
+  checks `Status` too.
+
 ## v0.0.37 - 2026-12-11
 
 - Added: a tool names the shared state each call touches, from the

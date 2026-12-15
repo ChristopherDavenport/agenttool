@@ -84,6 +84,33 @@ func TestATaskThatErrsIsCompletedWithTheErrorResult(t *testing.T) {
 	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.Text, "no such file") {
 		t.Fatalf("state %+v", st)
 	}
+	// The error the work returned is on the state too, beside the result.
+	if st.Err == nil || st.Err.Error() != "no such file" {
+		t.Errorf("err = %v, want the work's error on a completed task", st.Err)
+	}
+}
+
+// TestATaskThatErrsKeepsItsDetails: a work function that returns a record
+// (and Terminate) beside its error ends the task completed with the error
+// result, which keeps both, as the same call run inline does.
+func TestATaskThatErrsKeepsItsDetails(t *testing.T) {
+	type partial struct{ Done int }
+	task, _ := (&agenttool.LocalTasks{}).Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+		return agenttool.Result{Details: partial{Done: 3}, Terminate: true}, errors.New("stopped at 3")
+	})
+	st := waitDone(t, task)
+	if st.Status != agenttool.TaskCompleted || st.Result == nil {
+		t.Fatalf("state %+v", st)
+	}
+	if !strings.Contains(st.Result.Output.Text, "stopped at 3") {
+		t.Errorf("output %q, want the error", st.Result.Output.Text)
+	}
+	if got, ok := st.Result.Details.(partial); !ok || got.Done != 3 {
+		t.Errorf("details %#v, want the record the work returned", st.Result.Details)
+	}
+	if !st.Result.Terminate {
+		t.Errorf("terminate dropped from the error result")
+	}
 }
 
 func TestATaskThatPanicsHasFailed(t *testing.T) {
@@ -246,6 +273,45 @@ func TestKeepOutputReadsWhatTheWorkWrote(t *testing.T) {
 		t.Fatal("TaskOutput without KeepOutput")
 	}
 	waitDone(t, plain)
+}
+
+// A goroutine the work leaves behind that writes after the task ended
+// does not change its output or its size, and the write reports success.
+func TestKeepOutputIsSealedAtTheEnd(t *testing.T) {
+	resume := make(chan struct{})
+	wrote := make(chan struct{})
+	tasks := &agenttool.LocalTasks{KeepOutput: 64}
+	task, _ := tasks.Start(context.Background(), func(ctx context.Context) (agenttool.Result, error) {
+		w := agenttool.TaskWriter(ctx)
+		_, _ = io.WriteString(w, "printed\n")
+		go func() {
+			<-resume
+			n, err := io.WriteString(w, "late\n")
+			if n != len("late\n") || err != nil {
+				t.Errorf("late write: %d, %v; want %d, nil", n, err, len("late\n"))
+			}
+			close(wrote)
+		}()
+		return agenttool.Text("done"), nil
+	})
+	st := waitDone(t, task)
+	if st.Status != agenttool.TaskCompleted {
+		t.Fatalf("status %s", st.Status)
+	}
+	out := task.(agenttool.TaskOutput)
+	before, nextBefore, err := out.Output(context.Background(), 0)
+	if err != nil || string(before) != "printed\n" || nextBefore != int64(len("printed\n")) {
+		t.Fatalf("before the late write: %q, %d, %v", before, nextBefore, err)
+	}
+	close(resume)
+	<-wrote
+	after, nextAfter, err := out.Output(context.Background(), 0)
+	if err != nil || string(after) != string(before) || nextAfter != nextBefore {
+		t.Fatalf("after the late write: %q, %d, %v; was %q, %d", after, nextAfter, err, before, nextBefore)
+	}
+	if st, _ := task.State(context.Background()); st.Status != agenttool.TaskCompleted {
+		t.Fatalf("status changed to %s", st.Status)
+	}
 }
 
 func TestIsTaskResumerReadsTheDeclaration(t *testing.T) {
