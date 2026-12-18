@@ -7,6 +7,13 @@ versions may break the API.
 
 ## Unreleased
 
+- Added: events as items, experimental (RFC 0002, proposed 0.7).
+  `EventItem` makes an item of type `agenttool:event` from an
+  `EventOccurrence` (members `id`, `name`, `timestamp`, `data`, `cause`,
+  `cursor`; data whole), and `EventGap` with `EventGapItem` one of type
+  `agenttool:event_gap` (`dropped`, `lost`, `cursor`). `EventOf` and
+  `EventGapOf` read them back from the item or from what
+  `openresponses.Items` decodes (an `*openresponses.UnknownItem`).
 - Dependencies: every module requires openresponses v0.0.26, up from
   v0.0.23.
 

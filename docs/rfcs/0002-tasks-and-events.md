@@ -903,8 +903,9 @@ late output is a `function_call_output` on the path carrying `late`,
 and a `presentation` entry names it and holds the input sent in its
 place. An event is an item of the extension type `agenttool:event`
 holding the occurrence, and a dropped count or a gap one of type
-`agenttool:event_gap`; no request holds either, and a `presentation`
-holds the framed input.
+`agenttool:event_gap`. The request holds that item, with the frame
+offered beside it; the adapter sends the frame in the item's place and
+reports the presentation, which the record holds.
 The late output's source is the call's callee trigger, kind
 `callee`, ref the call's id, the task's id beside it; a remote task's
 call also has a `peer` link naming the owner and the task, which the
@@ -1176,7 +1177,11 @@ Not yet implemented; the Status line moves when it is.
   ended in the task's state.
 - An event is recorded as its occurrence, in MCP Events' members, and
   its frame as a presentation of it; dropped events and gaps are
-  recorded as such.
+  recorded as such. The request holds the item, with the frame offered
+  beside it (`openresponses.WithOffers`); the adapter sends the frame
+  in its place and reports the presentation, which the record holds.
+  `EventItem`, `EventOf`, `EventGap`, `EventGapItem` and `EventGapOf`
+  are the item types.
 
 ## Changes since 0.5
 
