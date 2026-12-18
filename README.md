@@ -497,7 +497,7 @@ err = server.Run(ctx, &mcp.StdioTransport{})
 ```
 
 `mcpclient` maps text, image, audio and resource content to output
-parts, `isError` to a returned error, a tool's annotations to
+parts, `isError` to a returned error (an error result the tool returned flagged, which mcpserver marks in `_meta`, to a result with `IsError` set), a tool's annotations to
 `agenttool.Annotations`, progress notifications to the call's progress
 callback, and refreshes its snapshot on tool-list-changed. The hints
 say a `search` is read-only and a `delete_repo` destructive, which is

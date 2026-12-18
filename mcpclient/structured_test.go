@@ -132,3 +132,29 @@ func TestOutputSchemaChecked(t *testing.T) {
 		t.Errorf("logged %q, want the tool and the reason", got)
 	}
 }
+
+// TestMarkedErrorResultIsAResult: an isError result marked as an error
+// result the tool returned comes back as a result with IsError, its
+// parts and structured content mapped as a success's are, and no error;
+// the same result unmarked is an error.
+func TestMarkedErrorResultIsAResult(t *testing.T) {
+	content := []sdk.Content{
+		&sdk.TextContent{Text: "out\n[exit 3]"},
+		&sdk.ImageContent{MIMEType: "image/png", Data: []byte("png")},
+	}
+	marked := &sdk.CallToolResult{IsError: true, Content: content, StructuredContent: map[string]any{"code": 3}, Meta: sdk.Meta{ErrorResultMetaKey: true}}
+	r, err := ResultOf(marked)
+	if err != nil || !r.IsError {
+		t.Fatalf("marked = %+v, %v; want a result with IsError", r, err)
+	}
+	if len(r.Output.Parts) != 3 {
+		t.Errorf("parts = %d, want text, image and structured text", len(r.Output.Parts))
+	}
+	if d, ok := r.Details.(*sdk.CallToolResult); !ok || d != marked {
+		t.Errorf("details = %#v, want the SDK result", r.Details)
+	}
+	unmarked := &sdk.CallToolResult{IsError: true, Content: content}
+	if _, err := ResultOf(unmarked); err == nil {
+		t.Error("unmarked isError result returned no error")
+	}
+}
