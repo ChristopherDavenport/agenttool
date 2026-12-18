@@ -882,15 +882,22 @@ stays in the record.
 A harness MUST record the late output before the delivery returns, so
 a delivery made while the session waits, on an approval for one, is
 not lost if the process ends there, and its presentation before the
-first request that holds it. An event is recorded with its origin, and
-its cause when it has one; whether it has a form of its own as a late
-result has is open ([Open questions](#open-questions)).
+first request that holds it. An event is recorded the same way: what happened is the
+occurrence itself, structured, with its origin and its cause when it
+has one, and the frame the model read is a presentation of it. The
+occurrence is recorded in the members MCP Events gives it (id, name,
+timestamp, data, cursor: [The event](#the-event)), whole, where the
+frame may cut the payload; a gap or a count of events dropped is
+recorded as what it is and not only as a line of the next frame.
 
 How a session format encodes these is the format's. In agentsession's
 (informative, format 0.26): the immediate output carries `interim`; the
 late output is a `function_call_output` on the path carrying `late`,
 and a `presentation` entry names it and holds the input sent in its
-place.
+place. An event is an item of the extension type `agenttool:event`
+holding the occurrence, and a dropped count or a gap one of type
+`agenttool:event_gap`; no request holds either, and a `presentation`
+holds the framed input.
 The late output's source is the call's callee trigger, kind
 `callee`, ref the call's id, the task's id beside it; a remote task's
 call also has a `peer` link naming the owner and the task, which the
@@ -1139,12 +1146,6 @@ speaks.
   events in it, and no run took them, so their cursor was never saved: a
   restart delivers them again. Whether a drop should instead count as
   taken, and save the cursor, is open.
-- **An event's own form.** A late result is recorded as the call's
-  late output and as the input it was sent as (Delivery, the record).
-  An event of a task answers no call. A provider that takes several
-  responses to one call suggests its form: a non-final output of the
-  emitting call, recorded beside the input the same way. A watched
-  source's event has no call at all. Open.
 - **What an adapter sends.** A presentation records what the harness
   sent. What a provider's adapter, or a program that makes the model
   call for the harness, made of it is recorded only as far as that
@@ -1166,6 +1167,9 @@ Not yet implemented; the Status line moves when it is.
   names its task.
 - A late result is handed to the harness unframed, with how the work
   ended in the task's state.
+- An event is recorded as its occurrence, in MCP Events' members, and
+  its frame as a presentation of it; dropped events and gaps are
+  recorded as such.
 
 ## Changes since 0.5
 
