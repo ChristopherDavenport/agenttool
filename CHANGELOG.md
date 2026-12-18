@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.39 - 2026-12-17
 
 - Added: events as items, experimental (RFC 0002, proposed 0.7).
   `EventItem` makes an item of type `agenttool:event` from an
