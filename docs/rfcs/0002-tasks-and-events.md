@@ -857,39 +857,41 @@ started it.
 the input alone and forbade a second output of the call.) A late result
 is the call's response, and what the model is sent may be something
 else: most providers take one output for a call, in the call's turn,
-so a harness sends the immediate result there and the late result as
-an input. A harness MUST record both, and which is which:
+so a harness sends the late result as an input. A harness MUST record
+both, and which is which:
 
-- **The result itself**: the call's late output, naming its call, its
-  task and how the task ended, holding what the task returned with no
-  framing of the harness's.
-- **What was sent**: the immediate result, marked as standing in for a
-  result still to come and naming the task, and the input the late
-  result was framed into, naming its call and its task. The input MUST
-  name the late output it was made from.
+- **What happened**: the immediate result as the call's output, marked
+  as one whose work goes on and naming the task; and the late result
+  as the call's late output, naming its call, its task and how the
+  task ended, holding what the task returned with no framing of the
+  harness's. A tool or a host MUST hand the harness the result so:
+  how the work ended is the task's state, not prose in its result.
+- **What was sent**: where the harness sent the late output as
+  anything but itself, the items it sent in its place, recorded as a
+  presentation of the late output and not as a part of the
+  conversation in their own right.
 
-The conversation a request is rebuilt from MUST hold what was sent, as
-sent, and MUST NOT hold the late output beside an immediate output of
-the same call. Where a provider lets a call stay open across turns and
-takes its output later, a harness MAY send the late output itself:
-then no immediate output is written, and the late output is both
-records. Which of the two forms a late result takes follows from what
-its call was answered with, not from the provider in use when the task
-ends.
+A reader MUST be able to rebuild every request from the record, with
+the presentations that were in force when it was sent. Where a
+provider lets a call stay open across turns and takes its output
+later, a harness MAY send the late output itself, and records no
+presentation. A session that moves to another provider presents
+again what the new one takes otherwise; the earlier presentation
+stays in the record.
 
-A harness MUST record the late output before it delivers the input,
-and the input before the delivery returns, so a delivery made while
-the session waits, on an approval for one, is not lost if the process
-ends there: a late output with no input is a delivery still owed, made
-on resume. An event is recorded with its origin, and its cause when it
-has one; whether it has a form of its own as a late result has is open
-([Open questions](#open-questions)).
+A harness MUST record the late output before the delivery returns, so
+a delivery made while the session waits, on an approval for one, is
+not lost if the process ends there, and its presentation before the
+first request that holds it. An event is recorded with its origin, and
+its cause when it has one; whether it has a form of its own as a late
+result has is open ([Open questions](#open-questions)).
 
 How a session format encodes these is the format's. In agentsession's
 (informative, format 0.26): the immediate output carries `interim`; the
-late output is a `function_call_output` carrying `late`, a branch off
-the entry of the immediate output, which the input names in `parents`.
-The input's source is the call's callee trigger, kind
+late output is a `function_call_output` on the path carrying `late`,
+and a `presentation` entry names it and holds the input sent in its
+place.
+The late output's source is the call's callee trigger, kind
 `callee`, ref the call's id, the task's id beside it; a remote task's
 call also has a `peer` link naming the owner and the task, which the
 input names with `from_link` (format 0.14); a local task has none, and
@@ -1143,25 +1145,27 @@ speaks.
   responses to one call suggests its form: a non-final output of the
   emitting call, recorded beside the input the same way. A watched
   source's event has no call at all. Open.
-- **Changing provider.** A call left open under a provider that takes
-  late outputs cannot be sent as it stands to one that wants every call
-  answered in its turn. What a harness records when a session moves so
-  is the session format's question (agentsession RFC 0001, Open
-  questions); that it records what the new provider is sent, before it
-  sends it, is not open.
+- **What an adapter sends.** A presentation records what the harness
+  sent. What a provider's adapter, or a program that makes the model
+  call for the harness, made of it is recorded only as far as that
+  layer says; how it says it is open (agentsession RFC 0001, Open
+  questions).
 
 ## Changes proposed for 0.7
 
 Not yet implemented; the Status line moves when it is.
 
 - Delivery, the record: a late result is recorded as the call's late
-  output, and what the model was sent is recorded beside it, each
-  naming the other. 0.6 recorded the sent input alone, so the record
+  output, and the form the model was sent, where it differs, as a
+  presentation of it. 0.6 recorded the sent input alone, so the record
   said what the model read and not what the call returned, and a
   reader recovered the result by parsing the harness's frame. A
-  provider that takes a late output can now be sent the output itself.
-- The immediate result is recorded as standing in for a result to
-  come, and names its task.
+  provider that takes a late output can now be sent the output itself,
+  and a session that changes provider keeps both presentations.
+- The immediate result is recorded as one whose work goes on, and
+  names its task.
+- A late result is handed to the harness unframed, with how the work
+  ended in the task's state.
 
 ## Changes since 0.5
 
