@@ -475,7 +475,7 @@ func resultOf(res agenttool.Result, err error) *sdk.CallToolResult {
 		out.Meta = meta
 		return out
 	}
-	return &sdk.CallToolResult{Content: ContentOf(res.Output), Meta: meta}
+	return &sdk.CallToolResult{Content: ContentOf(res.Output), IsError: res.IsError, Meta: meta}
 }
 
 // recordMeta builds the _meta that carries a result's record: nil when

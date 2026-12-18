@@ -184,6 +184,9 @@ func TestAFailedToolIsTheSameAsATaskOrInPlace(t *testing.T) {
 	if errTask == nil || errTask.Error() != errInPlace.Error() {
 		t.Fatalf("as a task: err = %v, want the same error as in place (%v)", errTask, errInPlace)
 	}
+	if !inPlace.IsError || !asTask.IsError {
+		t.Errorf("IsError: in place %v, as a task %v, want both set", inPlace.IsError, asTask.IsError)
+	}
 	// The SDK result a RemoteRecord keeps differs by the serverInfo the SDK
 	// adds to a response's _meta on the wire, which a stored result does not
 	// carry, so the record is compared by what the tool wrote.
@@ -379,5 +382,29 @@ func TestTasksStateOf(t *testing.T) {
 	errRes := stateOf(wireTask{TaskID: "c", Status: "completed", Result: json.RawMessage(`{"content":[{"type":"text","text":"no"}],"isError":true}`)})
 	if errRes.Status != agenttool.TaskCompleted || errRes.Result == nil || errRes.Result.Output.Text != "Error: no" {
 		t.Fatalf("tool error %+v", errRes)
+	}
+}
+
+// TestStateOfMarksAnErrorResult: a completed task whose result is isError
+// reads as completed with an error result, flagged; one whose result is
+// not, is not.
+func TestStateOfMarksAnErrorResult(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		result  string
+		isError bool
+	}{
+		{"isError", `{"isError":true,"content":[{"type":"text","text":"exit 3"}]}`, true},
+		{"success", `{"content":[{"type":"text","text":"fine"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := stateOf(wireTask{TaskID: "t1", Status: "completed", Result: json.RawMessage(tc.result)})
+			if st.Status != agenttool.TaskCompleted || st.Result == nil {
+				t.Fatalf("state %+v", st)
+			}
+			if st.Result.IsError != tc.isError || (st.Err != nil) != tc.isError {
+				t.Errorf("IsError = %v, Err = %v, want error: %v", st.Result.IsError, st.Err, tc.isError)
+			}
+		})
 	}
 }

@@ -212,6 +212,12 @@ func TestNewFunc(t *testing.T) {
 	if ErrorResult(errors.New("x")).Output.Text != "Error: x" {
 		t.Error("error result format")
 	}
+	if !ErrorResult(errors.New("x")).IsError {
+		t.Error("error result is not marked IsError")
+	}
+	if Text("x").IsError {
+		t.Error("a plain result is marked IsError")
+	}
 }
 
 // everythingOptions are the options that make a tool built here read

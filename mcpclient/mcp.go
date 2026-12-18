@@ -1574,7 +1574,8 @@ func (s *Remote) onProgress(p *sdk.ProgressNotificationParams) {
 // the SDK result verbatim, or, when the server put a record under
 // [RecordMetaKey], a [RemoteRecord] holding it and the SDK result both,
 // so [agenttool.RecordOf] on this side gives the record the tool wrote
-// on that side. An error result keeps its record too, since a failed
+// on that side. An error result carries [agenttool.Result.IsError] and
+// keeps its record too, since a failed
 // call is the one a reader most wants to trace.
 func ResultOf(res *sdk.CallToolResult) (agenttool.Result, error) {
 	return resultOf(res, "")
@@ -1649,7 +1650,7 @@ func resultOf(res *sdk.CallToolResult, notice string) (agenttool.Result, error) 
 		if text == "" {
 			text = "tool call failed"
 		}
-		return agenttool.Result{Details: details}, noticed(notice, errors.New(text))
+		return agenttool.Result{Details: details, IsError: true}, noticed(notice, errors.New(text))
 	}
 	if notice != "" {
 		// The notice is one more text part, before the content, so text

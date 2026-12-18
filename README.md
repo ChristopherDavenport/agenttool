@@ -65,8 +65,8 @@ type Tool interface {
 
 `Call` carries the call ID, the raw arguments and an optional progress
 callback; `Result` carries the output the model sees, app-only
-`Details`, and a `Terminate` hint. On error the model sees the error
-and the output is ignored. `Details` that implement `Recordable`, one
+`Details`, a `Terminate` hint and an `IsError` mark. On error the model
+sees the error and the output is ignored. `Details` that implement `Recordable`, one
 method naming a namespace, can be written to a session by a recorder
 that does not know their type: `RecordOf` gives the namespace and the
 value's JSON.
