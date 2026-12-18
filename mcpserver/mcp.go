@@ -52,6 +52,15 @@ import (
 // that predates it, and a test holds the two together.
 const RecordMetaKey = "io.github.christopherdavenport.agenttool/record"
 
+// ErrorResultMetaKey is the _meta key whose value true marks an isError
+// result as an error result: one the tool returned with
+// [agenttool.Result.IsError] set and no Go error, whose output is the
+// tool's own and is to be shown as it stands. A tool's Go error is served
+// as isError without the mark. It is mcpclient.ErrorResultMetaKey byte for
+// byte, spelt out here so this module builds against the mcpclient
+// release that predates it, and a test holds the two together.
+const ErrorResultMetaKey = "io.github.christopherdavenport.agenttool/errorResult"
+
 // emptySchema describes a tool that takes no arguments; MCP requires an
 // object schema on every tool. It is agenttool.NoArgsSchema byte for
 // byte, spelt out here so this module builds against the root release
@@ -467,13 +476,23 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 	}, nil
 }
 
-// resultOf maps what a tool returned to the call's result.
+// resultOf maps what a tool returned to the call's result. A Go error is
+// served as isError with its message as the text. A result flagged
+// IsError with no error is served as isError with its own output and the
+// [ErrorResultMetaKey] mark, so a client that reads the mark returns it as
+// the result it was.
 func resultOf(res agenttool.Result, err error) *sdk.CallToolResult {
 	meta := recordMeta(res.Details)
 	if err != nil {
 		out := errorResult(err)
 		out.Meta = meta
 		return out
+	}
+	if res.IsError {
+		if meta == nil {
+			meta = sdk.Meta{}
+		}
+		meta[ErrorResultMetaKey] = true
 	}
 	return &sdk.CallToolResult{Content: ContentOf(res.Output), IsError: res.IsError, Meta: meta}
 }

@@ -698,7 +698,7 @@ func TestRecordMetaKeyMatchesClient(t *testing.T) {
 	}
 	// AnswerMetaKey is held the same way: who gave an answer crosses
 	// under it (agentturn#267).
-	for name, ours := range map[string]string{"RecordMetaKey": RecordMetaKey, "AnswerMetaKey": AnswerMetaKey} {
+	for name, ours := range map[string]string{"RecordMetaKey": RecordMetaKey, "AnswerMetaKey": AnswerMetaKey, "ErrorResultMetaKey": ErrorResultMetaKey} {
 		if theirs[name] == "" {
 			t.Errorf("mcpclient declares no %s string constant", name)
 		} else if ours != theirs[name] {

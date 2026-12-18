@@ -238,7 +238,9 @@ completed task whose work returned an error carries that error beside its
 error result, so a reader tells failed from completed by the status. The
 result is marked as an error result (`Result.IsError`), as MCP's
 `isError` marks it, so a reader of the result alone tells it from a
-success.
+success. Over MCP such a result is served as `isError` with the
+`errorResult` mark in `_meta` (RFC 0001) and the consuming side returns
+it as a result, not an error, whether it came from a call or a task.
 *Failed* is for work that produced no result at all: it panicked, it
 was lost with the process that ran it, it expired, or the transport to
 its owner failed.

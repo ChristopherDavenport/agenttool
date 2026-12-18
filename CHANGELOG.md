@@ -5,6 +5,18 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: an error result crosses MCP as a result. mcpserver marks a
+  result a tool returned flagged `IsError` with no Go error with `_meta`
+  `io.github.christopherdavenport.agenttool/errorResult` true
+  (`ErrorResultMetaKey`, in mcpserver and mcpclient), for a call and for
+  a task's result; mcpclient returns a marked result with its content
+  mapped as a success's is, `IsError` set and no error, so the output is
+  shown as written, not behind `Error: `. An `isError` result without
+  the mark, a Go error, or one from another server, is an error as
+  before.
+
 ## v0.0.40 - 2026-12-18
 
 - Added: `Result.IsError`, MCP's `isError`. `ErrorResult` sets it, a task

@@ -170,6 +170,17 @@ type options struct {
 // predates it; a test on that side holds the two together.
 const RecordMetaKey = "io.github.christopherdavenport.agenttool/record"
 
+// ErrorResultMetaKey is the _meta key whose value true marks an isError
+// result as an error result: one the served tool returned with
+// [agenttool.Result.IsError] set and no Go error, whose output is its own
+// and is to be shown as it stands. [ResultOf] returns a marked result as a
+// result, its content mapped as a successful result's is, with IsError set
+// and no error; an isError result without the mark, from a server that
+// knows nothing of the key or a tool that returned a Go error, becomes an
+// error as before. mcpserver spells the same string as its own
+// ErrorResultMetaKey, as it does [RecordMetaKey].
+const ErrorResultMetaKey = "io.github.christopherdavenport.agenttool/errorResult"
+
 // AnswerMetaKey is the _meta key of an elicitation result under which
 // an answer says who gave it and what was said with it, since MCP's
 // result has no field for either: {"by": …, "note": …}, the answer's
@@ -1256,7 +1267,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 	// goes on.
 	notice := s.restartNotice(l)
 	r, err := resultOf(res, notice)
-	if err == nil && plan.out != nil {
+	if err == nil && !r.IsError && plan.out != nil {
 		if err := plan.out.check(res); err != nil {
 			// Unprefixed, as an isError result's message is: it is phrased
 			// for the model, and the rule is that it begins so, after a
@@ -1570,7 +1581,11 @@ func (s *Remote) onProgress(p *sdk.ProgressNotificationParams) {
 // input_image, and any other type, or none, an input_file named "image".
 //
 // An isError result becomes an error whose message is the text content,
-// so the loop produces the error output the model sees. Details carries
+// so the loop produces the error output the model sees, unless it carries
+// [ErrorResultMetaKey] true: that is an error result the tool returned as
+// one, and it comes back as a result, content mapped as a successful
+// result's is and [agenttool.Result.IsError] set, with no error, so its
+// output is shown as the tool wrote it. Details carries
 // the SDK result verbatim, or, when the server put a record under
 // [RecordMetaKey], a [RemoteRecord] holding it and the SDK result both,
 // so [agenttool.RecordOf] on this side gives the record the tool wrote
@@ -1646,7 +1661,8 @@ func resultOf(res *sdk.CallToolResult, notice string) (agenttool.Result, error) 
 		}
 	}
 	text := strings.Join(texts, "\n")
-	if res.IsError {
+	marked := res.IsError && res.Meta[ErrorResultMetaKey] == true
+	if res.IsError && !marked {
 		if text == "" {
 			text = "tool call failed"
 		}
@@ -1659,7 +1675,7 @@ func resultOf(res *sdk.CallToolResult, notice string) (agenttool.Result, error) 
 		parts = append(openresponses.Contents{&openresponses.InputText{Text: notice}}, parts...)
 		text = strings.Join(texts, "\n")
 	}
-	out := agenttool.Result{Details: details}
+	out := agenttool.Result{Details: details, IsError: marked}
 	if textOnly {
 		out.Output.Text = text
 	} else {
