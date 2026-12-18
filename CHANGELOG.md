@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.40 - 2026-12-18
 
 - Added: `Result.IsError`, MCP's `isError`. `ErrorResult` sets it, a task
   that ends with an error result has completed with the flag set, mcpclient
