@@ -853,15 +853,43 @@ flight or wait, within its bound, for the next run, and is handed to
 that run's first turn. A late result MAY always start a run: its call
 started it.
 
-**The record.** A harness MUST record a late result as an input that
-names its call and its task, and MUST NOT record it as a second output
-of the call, whose output stays the immediate result. It MUST record
-the delivery before it returns, so a delivery made while the session
-waits, on an approval for one, is not lost if the process ends there.
-An event is recorded with its origin, and its cause when it has one.
+**The record.** (Proposed for 0.7, not yet implemented; 0.6 required
+the input alone and forbade a second output of the call.) A late result
+is the call's response, and what the model is sent may be something
+else: most providers take one output for a call, in the call's turn,
+so a harness sends the immediate result there and the late result as
+an input. A harness MUST record both, and which is which:
+
+- **The result itself**: the call's late output, naming its call, its
+  task and how the task ended, holding what the task returned with no
+  framing of the harness's.
+- **What was sent**: the immediate result, marked as standing in for a
+  result still to come and naming the task, and the input the late
+  result was framed into, naming its call and its task. The input MUST
+  name the late output it was made from.
+
+The conversation a request is rebuilt from MUST hold what was sent, as
+sent, and MUST NOT hold the late output beside an immediate output of
+the same call. Where a provider lets a call stay open across turns and
+takes its output later, a harness MAY send the late output itself:
+then no immediate output is written, and the late output is both
+records. Which of the two forms a late result takes follows from what
+its call was answered with, not from the provider in use when the task
+ends.
+
+A harness MUST record the late output before it delivers the input,
+and the input before the delivery returns, so a delivery made while
+the session waits, on an approval for one, is not lost if the process
+ends there: a late output with no input is a delivery still owed, made
+on resume. An event is recorded with its origin, and its cause when it
+has one; whether it has a form of its own as a late result has is open
+([Open questions](#open-questions)).
 
 How a session format encodes these is the format's. In agentsession's
-(informative): the input's source is the call's callee trigger, kind
+(informative, format 0.26): the immediate output carries `interim`; the
+late output is a `function_call_output` carrying `late`, a branch off
+the entry of the immediate output, which the input names in `parents`.
+The input's source is the call's callee trigger, kind
 `callee`, ref the call's id, the task's id beside it; a remote task's
 call also has a `peer` link naming the owner and the task, which the
 input names with `from_link` (format 0.14); a local task has none, and
@@ -1109,6 +1137,31 @@ speaks.
   events in it, and no run took them, so their cursor was never saved: a
   restart delivers them again. Whether a drop should instead count as
   taken, and save the cursor, is open.
+- **An event's own form.** A late result is recorded as the call's
+  late output and as the input it was sent as (Delivery, the record).
+  An event of a task answers no call. A provider that takes several
+  responses to one call suggests its form: a non-final output of the
+  emitting call, recorded beside the input the same way. A watched
+  source's event has no call at all. Open.
+- **Changing provider.** A call left open under a provider that takes
+  late outputs cannot be sent as it stands to one that wants every call
+  answered in its turn. What a harness records when a session moves so
+  is the session format's question (agentsession RFC 0001, Open
+  questions); that it records what the new provider is sent, before it
+  sends it, is not open.
+
+## Changes proposed for 0.7
+
+Not yet implemented; the Status line moves when it is.
+
+- Delivery, the record: a late result is recorded as the call's late
+  output, and what the model was sent is recorded beside it, each
+  naming the other. 0.6 recorded the sent input alone, so the record
+  said what the model read and not what the call returned, and a
+  reader recovered the result by parsing the harness's frame. A
+  provider that takes a late output can now be sent the output itself.
+- The immediate result is recorded as standing in for a result to
+  come, and names its task.
 
 ## Changes since 0.5
 
