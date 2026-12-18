@@ -101,7 +101,7 @@ RFC 2119.
 - **Call**: one invocation: a call ID, an arguments object, an
   idempotency key, and a progress channel.
 - **Result**: what one call produced: an output for the model, details
-  for the harness, and a terminate hint.
+  for the harness, a terminate hint, and whether it is an error result.
 - **Batch**: the function calls of one model response, in the order the
   model wrote them.
 - **Record**: a durable, namespaced JSON value a tool leaves beside a
@@ -447,7 +447,9 @@ result's output. The prefix is applied exactly once, at the boundary
 where the output is built for the model, so an error that crosses a
 transport is still one `Error:` when it lands. The result's details are
 kept, since an adapter may have something to say about a failed call
-that the harness wants.
+that the harness wants. The error result is marked as one, as MCP's
+`isError` marks it: the `Error: ` text is for the model, the mark is
+what a program reads.
 
 A tool that panics, throws, or otherwise fails outside its own error
 path completes with an error whose message is `tool "<name>" panicked:
@@ -763,8 +765,8 @@ and everything else is optional.
 | a stand-in that changes tools | `Follow(current)` answers every property and runs every call through `current()`, the tool in force when it is asked, facts presence included; it owns nothing and closes nothing; `Unwrap` returns the tool in force |
 | call | `Call{ID, Args, IdempotencyKey, OnUpdate}`; `Call.Update` sends progress |
 | call on the context | `WithCall`, `CallFrom`; `Executor` installs it for every job |
-| result | `Result{Output, Details, Terminate}`; `Text`, `Parts`, `Output` build one |
-| error convention | `ErrorResult(err)` renders `Error: ` + message as a fresh result; the harness calls it and copies the failed result's `Details` and `Terminate` onto it, as agentturn does |
+| result | `Result{Output, Details, Terminate, IsError}`; `Text`, `Parts`, `Output` build one |
+| error convention | `ErrorResult(err)` renders `Error: ` + message as a fresh result with `IsError` set; the harness calls it and copies the failed result's `Details` and `Terminate` onto it, as agentturn does |
 | panic | `PanicError{Tool, Value, Stack}` |
 | progress info | `ProgressInfo{Progress, Total, Message}`; `Progress(ctx, r)` sends from a typed tool |
 | record | `Recordable` (`RecordNS() string`), `Record{NS, Data}`, `RecordOf(details)` |

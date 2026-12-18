@@ -757,8 +757,11 @@ func TestResultEdgeCases(t *testing.T) {
 	if _, err := ResultOf(nil); err == nil {
 		t.Error("nil result should error")
 	}
-	if _, err := ResultOf(&sdk.CallToolResult{IsError: true}); err == nil || err.Error() != "tool call failed" {
-		t.Errorf("empty error result = %v", err)
+	if r, err := ResultOf(&sdk.CallToolResult{IsError: true}); err == nil || err.Error() != "tool call failed" || !r.IsError {
+		t.Errorf("empty error result = %+v, %v", r, err)
+	}
+	if r, err := ResultOf(&sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "ok"}}}); err != nil || r.IsError {
+		t.Errorf("plain result = %+v, %v", r, err)
 	}
 	res, err := ResultOf(&sdk.CallToolResult{Content: []sdk.Content{&sdk.ImageContent{Data: []byte{1}}}})
 	if f, ok := res.Output.Parts[0].(*openresponses.InputFile); err != nil || !ok || f.FileData != "data:application/octet-stream;base64,AQ==" {

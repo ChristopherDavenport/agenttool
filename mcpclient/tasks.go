@@ -345,7 +345,7 @@ func (s *Remote) taskCallResult(ctx context.Context, res *sdk.CallToolResult, wt
 				if st.Result != nil {
 					details = st.Result.Details
 				}
-				return agenttool.Result{Details: details}, st.Err
+				return agenttool.Result{Details: details, IsError: true}, st.Err
 			}
 			if st.Result == nil {
 				return agenttool.Result{}, nil

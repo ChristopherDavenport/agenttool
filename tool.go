@@ -102,6 +102,12 @@ type Result struct {
 	// of calling the model again. The loop honours it only when every
 	// result in the batch sets it.
 	Terminate bool
+	// IsError reports that the call did not succeed, as MCP's isError
+	// does. Output is still what the model is shown, and by convention
+	// it begins "Error: "; the prefix is for the model and this flag is
+	// what a program reads. A task that ends with such a result has
+	// completed, not failed: failed is for a fault of the task itself.
+	IsError bool
 	// Task, when set, says the call's work goes on as a task: Output is
 	// what the model reads now, and the call's real result is the
 	// task's, which the harness delivers when the task ends. A tool sets
@@ -240,9 +246,12 @@ func Parts(parts ...openresponses.Content) Result {
 
 // ErrorResult builds the output the model sees when a tool fails. The
 // text form is "Error: <message>" so the model can tell it apart from a
-// normal result and retry.
+// normal result and retry, and IsError is set so a program can tell it
+// without reading the text.
 func ErrorResult(err error) Result {
-	return Text("Error: " + err.Error())
+	r := Text("Error: " + err.Error())
+	r.IsError = true
+	return r
 }
 
 // Sequential is implemented by tools that must not run alongside other

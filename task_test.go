@@ -88,6 +88,36 @@ func TestATaskThatErrsIsCompletedWithTheErrorResult(t *testing.T) {
 	if st.Err == nil || st.Err.Error() != "no such file" {
 		t.Errorf("err = %v, want the work's error on a completed task", st.Err)
 	}
+	if !st.Result.IsError {
+		t.Error("the error result is not marked IsError")
+	}
+}
+
+// TestATaskEndsCompletedWithTheFlagTheWorkSet: a work function that
+// returns an error result with no Go error ends completed, with no Err
+// and the flag kept; one that returns a plain result is not flagged.
+func TestATaskEndsCompletedWithTheFlagTheWorkSet(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		res     agenttool.Result
+		isError bool
+	}{
+		{"flagged", agenttool.Result{Output: agenttool.Text("Error: exit 3").Output, IsError: true}, true},
+		{"plain", agenttool.Text("fine"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, _ := (&agenttool.LocalTasks{}).Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+				return tc.res, nil
+			})
+			st := waitDone(t, task)
+			if st.Status != agenttool.TaskCompleted || st.Err != nil || st.Result == nil {
+				t.Fatalf("state %+v", st)
+			}
+			if st.Result.IsError != tc.isError {
+				t.Errorf("IsError = %v, want %v", st.Result.IsError, tc.isError)
+			}
+		})
+	}
 }
 
 // TestATaskThatErrsKeepsItsDetails: a work function that returns a record

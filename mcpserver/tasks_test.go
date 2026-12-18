@@ -469,3 +469,50 @@ func TestTaskMethodsNeedTheExtension(t *testing.T) {
 		t.Fatalf("the extension is not advertised: %+v", init)
 	}
 }
+
+// TestAFlaggedResultIsServedAsIsError: a Result with IsError set and no Go
+// error beside it is isError on the wire, in place and as a task's end.
+func TestAFlaggedResultIsServedAsIsError(t *testing.T) {
+	flagged := agenttool.Result{Output: agenttool.Text("Error: exit 3").Output, IsError: true}
+	t.Run("inline", func(t *testing.T) {
+		tool := agenttool.NewFunc("flagged", "returns an error result", nil, func(context.Context, agenttool.Call) (agenttool.Result, error) {
+			return flagged, nil
+		})
+		srv, err := NewServer("flagged", "0", tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		st, ct := sdk.NewInMemoryTransports()
+		ss, err := srv.Connect(ctx, st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ss.Close() })
+		c := sdk.NewClient(&sdk.Implementation{Name: "c", Version: "0"}, nil)
+		cs, err := c.Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "flagged", Arguments: map[string]any{}})
+		if err != nil || !res.IsError {
+			t.Fatalf("result %+v, err %v, want isError", res, err)
+		}
+	})
+	t.Run("task", func(t *testing.T) {
+		f := newTasksFixture(t)
+		task, err := f.ts.Tasks().Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+			return flagged, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := taskEnd(t, task); st.Status != agenttool.TaskCompleted || st.Err != nil {
+			t.Fatalf("end %+v", st)
+		}
+		if ctr := f.getOverMCP(t, task.ID()); !ctr.IsError {
+			t.Errorf("tasks/get result is not isError: %+v", ctr)
+		}
+	})
+}
