@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Dependencies: every module requires openresponses v0.0.26, up from
+  v0.0.23.
+
 ## v0.0.38 - 2026-12-15
 
 - Added: mcpserver `AddBlobTemplate`, a blob served under a URI template
