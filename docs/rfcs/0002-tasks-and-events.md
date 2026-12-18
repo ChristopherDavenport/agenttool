@@ -853,15 +853,59 @@ flight or wait, within its bound, for the next run, and is handed to
 that run's first turn. A late result MAY always start a run: its call
 started it.
 
-**The record.** A harness MUST record a late result as an input that
-names its call and its task, and MUST NOT record it as a second output
-of the call, whose output stays the immediate result. It MUST record
-the delivery before it returns, so a delivery made while the session
-waits, on an approval for one, is not lost if the process ends there.
-An event is recorded with its origin, and its cause when it has one.
+**The record.** (Proposed for 0.7, not yet implemented; 0.6 required
+the input alone and forbade a second output of the call.) A late result
+is the call's response, and what the model is sent may be something
+else: most providers take one output for a call, in the call's turn,
+so a harness sends the late result as an input. A harness MUST record
+both, and which is which:
+
+- **What happened**: the immediate result as the call's output, marked
+  as one whose work goes on and naming the task; and the late result
+  as the call's late output, naming its call, its task and how the
+  task ended, holding what the task returned with no framing of the
+  harness's. A tool or a host MUST hand the harness the result so:
+  how the work ended is the task's state, not prose in its result.
+- **What was sent**: where the late output reached the model as
+  anything but itself, the items sent in its place, recorded as a
+  presentation of the late output and not as a part of the
+  conversation in their own right.
+
+The request a harness makes holds the late output as what it is. The
+layer that knows the provider, its adapter, sends it on unchanged
+where the provider lets a call stay open across turns and takes its
+output later, and otherwise sends an input in its place and tells the
+harness what it sent, which the harness records. The frame of that
+input is the harness's to give, since framing untrusted work as data
+is its duty ([Trust](#part-iii-delivery)): it offers the frame with
+the request, and an adapter with nothing offered uses the one the
+model library provides for every adapter. A harness hands an adapter
+its earlier presentations back with each later request, so a result
+once presented reads the same in every request after. A session that
+moves to another provider is presented again by the new adapter where
+it takes things otherwise; the earlier presentation stays in the
+record.
+
+A harness MUST record the late output before the delivery returns, so
+a delivery made while the session waits, on an approval for one, is
+not lost if the process ends there, and a presentation with the
+response to the first request it was made for. An event is recorded the same way: what happened is the
+occurrence itself, structured, with its origin and its cause when it
+has one, and the frame the model read is a presentation of it. The
+occurrence is recorded in the members MCP Events gives it (id, name,
+timestamp, data, cursor: [The event](#the-event)), whole, where the
+frame may cut the payload; a gap or a count of events dropped is
+recorded as what it is and not only as a line of the next frame.
 
 How a session format encodes these is the format's. In agentsession's
-(informative): the input's source is the call's callee trigger, kind
+(informative, format 0.26): the immediate output carries `interim`; the
+late output is a `function_call_output` on the path carrying `late`,
+and a `presentation` entry names it and holds the input sent in its
+place. An event is an item of the extension type `agenttool:event`
+holding the occurrence, and a dropped count or a gap one of type
+`agenttool:event_gap`; no request holds either, and a `presentation`
+holds the framed input.
+The late output's source is the call's callee trigger, kind
 `callee`, ref the call's id, the task's id beside it; a remote task's
 call also has a `peer` link naming the owner and the task, which the
 input names with `from_link` (format 0.14); a local task has none, and
@@ -1109,6 +1153,30 @@ speaks.
   events in it, and no run took them, so their cursor was never saved: a
   restart delivers them again. Whether a drop should instead count as
   taken, and save the cursor, is open.
+- **What an adapter sends.** A presentation records what the harness
+  sent. What a provider's adapter, or a program that makes the model
+  call for the harness, made of it is recorded only as far as that
+  layer says; how it says it is open (agentsession RFC 0001, Open
+  questions).
+
+## Changes proposed for 0.7
+
+Not yet implemented; the Status line moves when it is.
+
+- Delivery, the record: a late result is recorded as the call's late
+  output, and the form the model was sent, where it differs, as a
+  presentation of it. 0.6 recorded the sent input alone, so the record
+  said what the model read and not what the call returned, and a
+  reader recovered the result by parsing the harness's frame. A
+  provider that takes a late output can now be sent the output itself,
+  and a session that changes provider keeps both presentations.
+- The immediate result is recorded as one whose work goes on, and
+  names its task.
+- A late result is handed to the harness unframed, with how the work
+  ended in the task's state.
+- An event is recorded as its occurrence, in MCP Events' members, and
+  its frame as a presentation of it; dropped events and gaps are
+  recorded as such.
 
 ## Changes since 0.5
 
