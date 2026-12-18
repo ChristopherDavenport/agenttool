@@ -866,23 +866,30 @@ both, and which is which:
   task ended, holding what the task returned with no framing of the
   harness's. A tool or a host MUST hand the harness the result so:
   how the work ended is the task's state, not prose in its result.
-- **What was sent**: where the harness sent the late output as
-  anything but itself, the items it sent in its place, recorded as a
+- **What was sent**: where the late output reached the model as
+  anything but itself, the items sent in its place, recorded as a
   presentation of the late output and not as a part of the
   conversation in their own right.
 
-A reader MUST be able to rebuild every request from the record, with
-the presentations that were in force when it was sent. Where a
-provider lets a call stay open across turns and takes its output
-later, a harness MAY send the late output itself, and records no
-presentation. A session that moves to another provider presents
-again what the new one takes otherwise; the earlier presentation
-stays in the record.
+The request a harness makes holds the late output as what it is. The
+layer that knows the provider, its adapter, sends it on unchanged
+where the provider lets a call stay open across turns and takes its
+output later, and otherwise sends an input in its place and tells the
+harness what it sent, which the harness records. The frame of that
+input is the harness's to give, since framing untrusted work as data
+is its duty ([Trust](#part-iii-delivery)): it offers the frame with
+the request, and an adapter with nothing offered uses the one the
+model library provides for every adapter. A harness hands an adapter
+its earlier presentations back with each later request, so a result
+once presented reads the same in every request after. A session that
+moves to another provider is presented again by the new adapter where
+it takes things otherwise; the earlier presentation stays in the
+record.
 
 A harness MUST record the late output before the delivery returns, so
 a delivery made while the session waits, on an approval for one, is
-not lost if the process ends there, and its presentation before the
-first request that holds it. An event is recorded the same way: what happened is the
+not lost if the process ends there, and a presentation with the
+response to the first request it was made for. An event is recorded the same way: what happened is the
 occurrence itself, structured, with its origin and its cause when it
 has one, and the frame the model read is a presentation of it. The
 occurrence is recorded in the members MCP Events gives it (id, name,
