@@ -94,7 +94,7 @@ func TestEventsPrincipalOfKeepsClientsApart(t *testing.T) {
 	sawSession := false
 	var mu sync.Mutex
 	et, poll := twoClients(t, func(o *EventsOptions, nameOf func(*sdk.ServerSession) string) {
-		o.PrincipalOf = func(ctx context.Context, ss *sdk.ServerSession, _ *sdk.RequestExtra) string {
+		o.PrincipalOf = func(ctx context.Context, _ *sdk.RequestExtra, ss *sdk.ServerSession) string {
 			if s, ok := SessionFrom(ctx); ok && s == ss {
 				mu.Lock()
 				sawSession = true

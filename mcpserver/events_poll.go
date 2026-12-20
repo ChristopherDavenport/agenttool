@@ -72,7 +72,7 @@ func (e *Events) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 				ri := &requestInfo{extra: r.Extra}
 				switch {
 				case e.opts.PrincipalOf != nil:
-					ri.principal = e.opts.PrincipalOf(ContextWithSession(ctx, r.Session), r.Session, r.Extra)
+					ri.principal = e.opts.PrincipalOf(ContextWithSession(ctx, r.Session), r.Extra, r.Session)
 				case e.opts.Principal != nil:
 					ri.principal = e.opts.Principal(r.Extra)
 				}

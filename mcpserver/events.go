@@ -262,7 +262,7 @@ type EventsOptions struct {
 	// by session falls back to the session's identity, such as the
 	// pointer, which is unique to the connection. ctx is the request's,
 	// with the session installed, so [SessionFrom] works inside it.
-	PrincipalOf func(ctx context.Context, session *sdk.ServerSession, extra *sdk.RequestExtra) string
+	PrincipalOf func(ctx context.Context, extra *sdk.RequestExtra, session *sdk.ServerSession) string
 	// LeaseTTL is how long a poll lease lasts after the last poll;
 	// the default is 5 minutes. It also bounds nextPollMs, which is at
 	// most half of it, so a client polling as told renews its lease.
