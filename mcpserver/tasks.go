@@ -9,6 +9,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -102,6 +104,9 @@ type TaskServer struct {
 	// and key, so a URL question keeps its elicitation id across reads
 	// and an answer is checked against what was asked.
 	asked map[string]question
+	// adopted holds the tasks tools handed back that the local store does
+	// not hold, by the id served to clients.
+	adopted map[string]*adoptedTask
 }
 
 // AddTasks serves MCP Tasks on s for the tools mcpserver serves there.
@@ -134,6 +139,8 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 		opts:  o,
 		local: &agenttool.LocalTasks{TTL: o.TTL, AskThroughTask: true},
 		asked: map[string]question{},
+
+		adopted: map[string]*adoptedTask{},
 	}
 	if o.KeepOutput {
 		ts.local.KeepOutput = DefaultTaskOutputBytes
@@ -356,9 +363,104 @@ func (ts *TaskServer) expire(t agenttool.Task) {
 	time.AfterFunc(time.Until(st.Created.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
 }
 
+// adoptedTask is a task a tool handed back that the server's own store does
+// not hold, served under id. It states the server's retention as its TTL
+// and, when the task gives no Created, the time of adoption.
+type adoptedTask struct {
+	agenttool.Task
+	id  string
+	at  time.Time
+	ttl time.Duration
+}
+
+func (a *adoptedTask) ID() string { return a.id }
+
+func (a *adoptedTask) State(ctx context.Context) (agenttool.TaskState, error) {
+	st, err := a.Task.State(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.ID = a.id
+	if st.Created.IsZero() {
+		st.Created = a.at
+	}
+	st.TTL = a.ttl
+	return st, nil
+}
+
+// adoptedAnswerer is an adopted task whose task takes answers.
+type adoptedAnswerer struct {
+	*adoptedTask
+	ans agenttool.TaskAnswerer
+}
+
+func (a adoptedAnswerer) Answer(ctx context.Context, key string, ans agenttool.Answer) error {
+	return a.ans.Answer(ctx, key, ans)
+}
+
+// adopt returns t as the server serves it: t itself when its own store
+// holds it, else a task served from the adopted map under t's own id, or
+// under a fresh one when t has none or the id is taken.
+func (ts *TaskServer) adopt(t agenttool.Task) (agenttool.Task, error) {
+	if own, ok := ts.local.Get(t.ID()); ok && own == t {
+		return t, nil
+	}
+	ts.mu.Lock()
+	for _, a := range ts.adopted {
+		if a.Task == t {
+			ts.mu.Unlock()
+			return a, nil
+		}
+	}
+	id := t.ID()
+	for {
+		_, taken := ts.adopted[id]
+		if !taken {
+			_, taken = ts.local.Get(id)
+		}
+		if id != "" && !taken {
+			break
+		}
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			ts.mu.Unlock()
+			return nil, fmt.Errorf("mcpserver: task id: %w", err)
+		}
+		id = hex.EncodeToString(b)
+	}
+	base := &adoptedTask{Task: t, id: id, at: time.Now(), ttl: ts.opts.TTL}
+	var served agenttool.Task = base
+	if ans, ok := t.(agenttool.TaskAnswerer); ok {
+		served = adoptedAnswerer{adoptedTask: base, ans: ans}
+	}
+	ts.adopted[id] = base
+	ts.mu.Unlock()
+	go ts.expire(served)
+	return served, nil
+}
+
+// served is the task served under id: one the server started or one it
+// adopted.
+func (ts *TaskServer) served(id string) (agenttool.Task, bool) {
+	if t, ok := ts.local.Get(id); ok {
+		return t, true
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	a, ok := ts.adopted[id]
+	if !ok {
+		return nil, false
+	}
+	if ans, ok := a.Task.(agenttool.TaskAnswerer); ok {
+		return adoptedAnswerer{adoptedTask: a, ans: ans}, true
+	}
+	return a, true
+}
+
 func (ts *TaskServer) forget(id string) {
 	ts.local.Forget(id)
 	ts.mu.Lock()
+	delete(ts.adopted, id)
 	for k := range ts.asked {
 		if strings.HasPrefix(k, id+"/") {
 			delete(ts.asked, k)
@@ -399,6 +501,10 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 			slot.mu.Unlock()
 			if t == nil {
 				break
+			}
+			t, err := ts.adopt(t)
+			if err != nil {
+				return nil, err
 			}
 			return ts.created(ctx, t, r)
 		}
@@ -612,7 +718,7 @@ func (ts *TaskServer) lookup(method string, meta sdk.Meta, session *sdk.ServerSe
 	if !declaresTasks(requestCaps(meta, session)) {
 		return nil, missingTasksCapability(method)
 	}
-	t, ok := ts.local.Get(id)
+	t, ok := ts.served(id)
 	if !ok {
 		return nil, unknownTask(id)
 	}
