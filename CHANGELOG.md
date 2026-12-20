@@ -5,6 +5,20 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `EventsOptions.PrincipalOf`, which names the principal of an
+  events request from its session as well as its `RequestExtra`, so a
+  server on an in-memory or stdio transport, where `extra` is nil, can
+  keep one client's events from another's in `Match` and `Transform`.
+  Nil leaves `Principal` as it was; set, it wins.
+- Fixed: mcpserver serves a task a tool hands back itself. A task in
+  `Result.Task` that the server's own store does not hold was answered
+  with a create-task result but "Task not found" by tasks/get,
+  tasks/update and tasks/cancel. The server now adopts it under a fresh id
+  of its own (never the tool's), serves its state, answers and cancel, and
+  forgets it once ended and its TTL, counted from adoption, has passed.
+
 ## v0.0.41 - 2026-12-18
 
 - Changed: an error result crosses MCP as a result. mcpserver marks a

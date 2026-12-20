@@ -9,9 +9,12 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +105,9 @@ type TaskServer struct {
 	// and key, so a URL question keeps its elicitation id across reads
 	// and an answer is checked against what was asked.
 	asked map[string]question
+	// adopted holds the tasks tools handed back that the local store does
+	// not hold, by the id served to clients.
+	adopted map[string]*adoptedTask
 }
 
 // AddTasks serves MCP Tasks on s for the tools mcpserver serves there.
@@ -134,6 +140,8 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 		opts:  o,
 		local: &agenttool.LocalTasks{TTL: o.TTL, AskThroughTask: true},
 		asked: map[string]question{},
+
+		adopted: map[string]*adoptedTask{},
 	}
 	if o.KeepOutput {
 		ts.local.KeepOutput = DefaultTaskOutputBytes
@@ -353,12 +361,116 @@ func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttoo
 func (ts *TaskServer) expire(t agenttool.Task) {
 	<-t.Done()
 	st, _ := t.State(context.Background())
-	time.AfterFunc(time.Until(st.Created.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
+	from := st.Created
+	if a, ok := t.(interface{ expiryFrom() time.Time }); ok {
+		from = a.expiryFrom()
+	}
+	time.AfterFunc(time.Until(from.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
+}
+
+// adoptedTask is a task a tool handed back that the server's own store does
+// not hold, served under id: always one the server made, never the tool's
+// own, which may be guessable, an upstream system's, or hold a "/". It
+// states the server's retention as its TTL. State reports the task's own
+// Created when it has one, else the time of adoption; expiry always
+// counts from the time of adoption, since the task's clock may be another
+// machine's.
+type adoptedTask struct {
+	agenttool.Task
+	id  string
+	at  time.Time
+	ttl time.Duration
+}
+
+func (a *adoptedTask) ID() string { return a.id }
+
+// expiryFrom is the time an adopted task's TTL runs from.
+func (a *adoptedTask) expiryFrom() time.Time { return a.at }
+
+func (a *adoptedTask) State(ctx context.Context) (agenttool.TaskState, error) {
+	st, err := a.Task.State(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.ID = a.id
+	if st.Created.IsZero() {
+		st.Created = a.at
+	}
+	st.TTL = a.ttl
+	return st, nil
+}
+
+// adoptedAnswerer is an adopted task whose task takes answers.
+type adoptedAnswerer struct {
+	*adoptedTask
+	ans agenttool.TaskAnswerer
+}
+
+func (a adoptedAnswerer) Answer(ctx context.Context, key string, ans agenttool.Answer) error {
+	return a.ans.Answer(ctx, key, ans)
+}
+
+// sameTask reports whether a and b are the same task. A task type is the
+// tool's own and need not be comparable (a struct held by value with a
+// slice, map or func field): comparing such interface values panics, so
+// it is false unless both values are comparable.
+func sameTask(a, b agenttool.Task) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
+		return false
+	}
+	return a == b
+}
+
+// adopt returns t as the server serves it: t itself when it is the task
+// the server's own store holds under its id, else a task served from the
+// adopted map under a fresh id. A task handed back twice is adopted twice.
+func (ts *TaskServer) adopt(t agenttool.Task) (agenttool.Task, error) {
+	if own, ok := ts.local.Get(t.ID()); ok && sameTask(own, t) {
+		return t, nil
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("mcpserver: task id: %w", err)
+	}
+	id := hex.EncodeToString(b)
+	base := &adoptedTask{Task: t, id: id, at: time.Now(), ttl: ts.opts.TTL}
+	var served agenttool.Task = base
+	if ans, ok := t.(agenttool.TaskAnswerer); ok {
+		served = adoptedAnswerer{adoptedTask: base, ans: ans}
+	}
+	ts.mu.Lock()
+	ts.adopted[id] = base
+	ts.mu.Unlock()
+	// Like a started task's, the expiry goroutine lives until the task ends.
+	go ts.expire(served)
+	return served, nil
+}
+
+// served is the task served under id: one the server started or one it
+// adopted.
+func (ts *TaskServer) served(id string) (agenttool.Task, bool) {
+	if t, ok := ts.local.Get(id); ok {
+		return t, true
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	a, ok := ts.adopted[id]
+	if !ok {
+		return nil, false
+	}
+	if ans, ok := a.Task.(agenttool.TaskAnswerer); ok {
+		return adoptedAnswerer{adoptedTask: a, ans: ans}, true
+	}
+	return a, true
 }
 
 func (ts *TaskServer) forget(id string) {
 	ts.local.Forget(id)
 	ts.mu.Lock()
+	delete(ts.adopted, id)
 	for k := range ts.asked {
 		if strings.HasPrefix(k, id+"/") {
 			delete(ts.asked, k)
@@ -400,7 +512,17 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 			if t == nil {
 				break
 			}
-			return ts.created(ctx, t, r)
+			t, err := ts.adopt(t)
+			if err != nil {
+				return nil, err
+			}
+			out, err := ts.created(ctx, t, r)
+			if err != nil {
+				// The client never got the id.
+				ts.forget(t.ID())
+				return nil, err
+			}
+			return out, nil
 		}
 		return res, nil
 	}
@@ -612,7 +734,7 @@ func (ts *TaskServer) lookup(method string, meta sdk.Meta, session *sdk.ServerSe
 	if !declaresTasks(requestCaps(meta, session)) {
 		return nil, missingTasksCapability(method)
 	}
-	t, ok := ts.local.Get(id)
+	t, ok := ts.served(id)
 	if !ok {
 		return nil, unknownTask(id)
 	}

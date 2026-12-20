@@ -248,6 +248,28 @@ type EventsOptions struct {
 	// authentication: a Principal reads what the embedding
 	// application's HTTP middleware verified, such as extra.TokenInfo.
 	Principal func(extra *sdk.RequestExtra) string
+	// PrincipalOf says who a request came from, as Principal does, from
+	// the request's session as well: the shape of [WebhookOptions.Principal].
+	// Set, it is used where Principal is: for every events request the
+	// middleware sees (list, poll, stream, subscribe and unsubscribe), and
+	// Principal is ignored; nil, Principal is used as before. What reads
+	// the answer is poll: it is [EventContext.Principal] to Match,
+	// Transform and the hooks, and part of the key of the lease a poll
+	// renews, so a server that serves several clients and keeps one's
+	// events from another keys it on the session. A webhook subscription's
+	// principal is not this one: events/subscribe and events/unsubscribe
+	// take theirs from [WebhookOptions.Principal]. extra is nil where the
+	// transport has no request, as over an in-memory transport or stdio.
+	// The session's ID is set only by a transport that negotiates one,
+	// streamable HTTP. A lease, and what Match shows, outlive the session
+	// by up to LeaseTTL, and a new session can reuse an address, so a
+	// session's pointer is no principal. A server that keys by session
+	// over a transport with no session ID should mint a random id per
+	// session, keep it in a map keyed by the session (which keeps the
+	// pointer from being reused) and drop it when [sdk.ServerSession.Wait]
+	// returns. ctx is the request's, with the session installed, so
+	// [SessionFrom] works inside it.
+	PrincipalOf func(ctx context.Context, extra *sdk.RequestExtra, session *sdk.ServerSession) string
 	// LeaseTTL is how long a poll lease lasts after the last poll;
 	// the default is 5 minutes. It also bounds nextPollMs, which is at
 	// most half of it, so a client polling as told renews its lease.
