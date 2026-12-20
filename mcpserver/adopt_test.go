@@ -1,5 +1,9 @@
 package mcpserver
 
+// With TaskServer.lookup reverted to ts.local.Get, the wire-level tests
+// here fail with "Task not found" (TestAdoptedTaskIsRead, ...IsCancelled,
+// ...IsAnswered and the uncomparable-type test fail when it is).
+
 import (
 	"context"
 	"encoding/json"
@@ -237,4 +241,25 @@ func TestAdoptedTaskWithATakenIDGetsAFreshOne(t *testing.T) {
 		t.Fatalf("no id: %q %v", noID.ID(), err)
 	}
 	close(release)
+}
+
+// byValueTask is a task type that is a struct by value with a slice field,
+// so its interface values cannot be compared.
+type byValueTask struct {
+	parts []string
+	*fakeTask
+}
+
+func TestAnUncomparableTaskIsAdoptedAndRead(t *testing.T) {
+	fake := newFakeTask("by-value")
+	_, r := adoptFixture(t, 0, func() agenttool.Task { return byValueTask{parts: []string{"a"}, fakeTask: fake} })
+	res := handBack(t, r)
+	st, err := res.Task.State(context.Background())
+	if err != nil || st.Status != agenttool.TaskWorking {
+		t.Fatalf("state %+v, %v", st, err)
+	}
+	fake.finish("done")
+	if end := taskEnd(t, res.Task); end.Status != agenttool.TaskCompleted {
+		t.Fatalf("end %+v", end)
+	}
 }

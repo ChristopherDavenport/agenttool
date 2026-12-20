@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -398,16 +399,38 @@ func (a adoptedAnswerer) Answer(ctx context.Context, key string, ans agenttool.A
 	return a.ans.Answer(ctx, key, ans)
 }
 
+// sameTask reports whether a and b are the same task. A task type is the
+// tool's own and need not be comparable (a struct held by value with a
+// slice, map or func field): comparing such interface values panics, so
+// two tasks of a type that is not comparable are never the same. One
+// handed back twice is then adopted twice, under two ids.
+func sameTask(a, b agenttool.Task) (same bool) {
+	if a == nil || b == nil {
+		return false
+	}
+	if !reflect.TypeOf(a).Comparable() || !reflect.TypeOf(b).Comparable() {
+		return false
+	}
+	// A comparable type can still hold an uncomparable dynamic value in
+	// an interface field.
+	defer func() {
+		if recover() != nil {
+			same = false
+		}
+	}()
+	return a == b
+}
+
 // adopt returns t as the server serves it: t itself when its own store
 // holds it, else a task served from the adopted map under t's own id, or
 // under a fresh one when t has none or the id is taken.
 func (ts *TaskServer) adopt(t agenttool.Task) (agenttool.Task, error) {
-	if own, ok := ts.local.Get(t.ID()); ok && own == t {
+	if own, ok := ts.local.Get(t.ID()); ok && sameTask(own, t) {
 		return t, nil
 	}
 	ts.mu.Lock()
 	for _, a := range ts.adopted {
-		if a.Task == t {
+		if sameTask(a.Task, t) {
 			ts.mu.Unlock()
 			return a, nil
 		}
