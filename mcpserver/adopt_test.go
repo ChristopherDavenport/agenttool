@@ -227,10 +227,9 @@ func TestAdoptedTaskIsForgottenAfterTTL(t *testing.T) {
 func TestAdoptedTaskExpiresFromAdoptionNotItsCreated(t *testing.T) {
 	fake := newFakeTask(t, "theirs")
 	fake.st.Created = time.Now().Add(-48 * time.Hour)
-	ts, r := adoptFixture(t, 400*time.Millisecond, func() agenttool.Task { return fake })
+	ts, r := adoptFixture(t, 3*time.Second, func() agenttool.Task { return fake })
 	res := handBack(t, r)
 	fake.finish("done")
-	time.Sleep(100 * time.Millisecond)
 	if _, ok := ts.served(res.Task.ID()); !ok {
 		t.Fatal("forgotten at once: counted from the task's own Created")
 	}

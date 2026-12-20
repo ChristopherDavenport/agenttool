@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -14,10 +16,15 @@ import (
 // twoClients serves one emit-only "note" event on one server to two
 // clients, "a" and "b", over in-memory transports. A note is kept for the
 // principal its Meta names.
-func twoClients(t *testing.T, mod func(*EventsOptions, func(*sdk.ServerSession) string)) (et *EventType, poll func(client string) string) {
+//
+// Each session is given a random id, kept in a map keyed by the session
+// and dropped when the session ends, as the doc of PrincipalOf advises;
+// idOf names the id of a client.
+func twoClients(t *testing.T, mod func(*EventsOptions, func(*sdk.ServerSession) string)) (et *EventType, poll func(client string) string, idOf func(client string) string) {
 	t.Helper()
 	var mu sync.Mutex
 	names := map[*sdk.ServerSession]string{}
+	byClient := map[string]string{}
 	nameOf := func(ss *sdk.ServerSession) string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -48,9 +55,21 @@ func twoClients(t *testing.T, mod func(*EventsOptions, func(*sdk.ServerSession) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			t.Fatal(err)
+		}
+		id := hex.EncodeToString(b[:])
 		mu.Lock()
-		names[ss] = name
+		names[ss] = id
+		byClient[name] = id
 		mu.Unlock()
+		go func() {
+			_ = ss.Wait()
+			mu.Lock()
+			delete(names, ss)
+			mu.Unlock()
+		}()
 		client := sdk.NewClient(&sdk.Implementation{Name: name, Version: "1"}, nil)
 		if err := sdk.AddSendingCustomMethod[*eventsParams, *rawResult](client, EventsPollMethod); err != nil {
 			t.Fatal(err)
@@ -78,7 +97,12 @@ func twoClients(t *testing.T, mod func(*EventsOptions, func(*sdk.ServerSession) 
 		sort.Strings(got)
 		return strings.Join(got, ",")
 	}
-	return et, poll
+	idOf = func(client string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		return byClient[client]
+	}
+	return et, poll, idOf
 }
 
 func emitFor(t *testing.T, et *EventType, id, who string) {
@@ -93,7 +117,7 @@ func emitFor(t *testing.T, et *EventType, id, who string) {
 func TestEventsPrincipalOfKeepsClientsApart(t *testing.T) {
 	sawSession := false
 	var mu sync.Mutex
-	et, poll := twoClients(t, func(o *EventsOptions, nameOf func(*sdk.ServerSession) string) {
+	et, poll, idOf := twoClients(t, func(o *EventsOptions, nameOf func(*sdk.ServerSession) string) {
 		o.PrincipalOf = func(ctx context.Context, _ *sdk.RequestExtra, ss *sdk.ServerSession) string {
 			if s, ok := SessionFrom(ctx); ok && s == ss {
 				mu.Lock()
@@ -105,8 +129,8 @@ func TestEventsPrincipalOfKeepsClientsApart(t *testing.T) {
 		// Ignored when PrincipalOf is set.
 		o.Principal = func(*sdk.RequestExtra) string { return "ignored" }
 	})
-	emitFor(t, et, "to-a", "a")
-	emitFor(t, et, "to-b", "b")
+	emitFor(t, et, "to-a", idOf("a"))
+	emitFor(t, et, "to-b", idOf("b"))
 	if got := poll("a"); got != "to-a" {
 		t.Errorf("a got %q", got)
 	}
@@ -121,9 +145,9 @@ func TestEventsPrincipalOfKeepsClientsApart(t *testing.T) {
 // Without it, over a transport with no request, every request is one
 // principal and both clients get both events: today's behaviour.
 func TestEventsWithoutPrincipalOfSharesEvents(t *testing.T) {
-	et, poll := twoClients(t, nil)
-	emitFor(t, et, "to-a", "a")
-	emitFor(t, et, "to-b", "b")
+	et, poll, idOf := twoClients(t, nil)
+	emitFor(t, et, "to-a", idOf("a"))
+	emitFor(t, et, "to-b", idOf("b"))
 	for _, c := range []string{"a", "b"} {
 		if got := poll(c); got != "to-a,to-b" {
 			t.Errorf("%s got %q", c, got)
