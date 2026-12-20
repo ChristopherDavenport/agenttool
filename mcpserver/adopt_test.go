@@ -25,8 +25,12 @@ type fakeTask struct {
 	cancelled int
 }
 
-func newFakeTask(id string) *fakeTask {
-	return &fakeTask{id: id, done: make(chan struct{}), st: agenttool.TaskState{ID: id, Status: agenttool.TaskWorking}}
+// newFakeTask makes a working task that ends, cancelled, when the test
+// does if it has not ended, so no expiry goroutine outlives the test.
+func newFakeTask(t *testing.T, id string) *fakeTask {
+	f := &fakeTask{id: id, done: make(chan struct{}), st: agenttool.TaskState{ID: id, Status: agenttool.TaskWorking}}
+	t.Cleanup(func() { f.end(agenttool.TaskCancelled, nil) })
+	return f
 }
 
 func (f *fakeTask) ID() string { return f.id }
@@ -44,11 +48,21 @@ func (f *fakeTask) Cancel(context.Context) error {
 }
 
 func (f *fakeTask) finish(text string) {
-	f.mu.Lock()
 	res := agenttool.Text(text)
-	f.st.Status = agenttool.TaskCompleted
-	f.st.Result = &res
-	f.mu.Unlock()
+	f.end(agenttool.TaskCompleted, &res)
+}
+
+// end ends the task once; later calls do nothing.
+func (f *fakeTask) end(status agenttool.TaskStatus, res *agenttool.Result) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	select {
+	case <-f.done:
+		return
+	default:
+	}
+	f.st.Status = status
+	f.st.Result = res
 	close(f.done)
 }
 
@@ -103,10 +117,10 @@ func handBack(t *testing.T, r *mcpclient.Remote) agenttool.Result {
 }
 
 func TestAdoptedTaskIsRead(t *testing.T) {
-	fake := newFakeTask("theirs")
+	fake := newFakeTask(t, "theirs")
 	_, r := adoptFixture(t, 0, func() agenttool.Task { return fake })
 	res := handBack(t, r)
-	if res.Task.ID() != "theirs" {
+	if res.Task.ID() == "theirs" || res.Task.ID() == "" {
 		t.Fatalf("id %q", res.Task.ID())
 	}
 	st, err := res.Task.State(context.Background())
@@ -124,7 +138,7 @@ func TestAdoptedTaskIsRead(t *testing.T) {
 }
 
 func TestAdoptedTaskIsCancelled(t *testing.T) {
-	fake := newFakeTask("theirs")
+	fake := newFakeTask(t, "theirs")
 	_, r := adoptFixture(t, 0, func() agenttool.Task { return fake })
 	res := handBack(t, r)
 	if err := res.Task.Cancel(context.Background()); err != nil {
@@ -136,7 +150,7 @@ func TestAdoptedTaskIsCancelled(t *testing.T) {
 }
 
 func TestAdoptedTaskIsAnswered(t *testing.T) {
-	fake := &answeringTask{fakeTask: newFakeTask("asker"), answers: map[string]agenttool.Answer{}}
+	fake := &answeringTask{fakeTask: newFakeTask(t, "asker"), answers: map[string]agenttool.Answer{}}
 	fake.st.Status = agenttool.TaskInputRequired
 	fake.st.Questions = map[string]agenttool.Elicitation{"q1": {
 		Message: "your name?",
@@ -169,7 +183,7 @@ func TestAdoptedTaskIsAnswered(t *testing.T) {
 }
 
 func TestAdoptedTaskWithoutAnswersIgnoresThem(t *testing.T) {
-	fake := newFakeTask("plain")
+	fake := newFakeTask(t, "plain")
 	fake.st.Status = agenttool.TaskInputRequired
 	fake.st.Questions = map[string]agenttool.Elicitation{"q1": {Message: "x", Schema: json.RawMessage(`{"type":"object"}`)}}
 	_, r := adoptFixture(t, 0, func() agenttool.Task { return fake })
@@ -181,33 +195,84 @@ func TestAdoptedTaskWithoutAnswersIgnoresThem(t *testing.T) {
 	}
 }
 
-func TestAdoptedTaskIsForgottenAfterTTL(t *testing.T) {
-	fake := newFakeTask("theirs")
-	ts, r := adoptFixture(t, 150*time.Millisecond, func() agenttool.Task { return fake })
-	res := handBack(t, r)
-	fake.finish("done")
+func waitForgotten(t *testing.T, ts *TaskServer, id string) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		ts.mu.Lock()
-		n := len(ts.adopted)
-		ts.mu.Unlock()
-		if n == 0 {
-			break
+		if _, ok := ts.served(id); !ok {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the adopted task was not forgotten")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, ok := ts.served("theirs"); ok {
-		t.Fatal("still served")
+}
+
+func TestAdoptedTaskIsForgottenAfterTTL(t *testing.T) {
+	fake := newFakeTask(t, "theirs")
+	ts, r := adoptFixture(t, 150*time.Millisecond, func() agenttool.Task { return fake })
+	res := handBack(t, r)
+	if _, ok := ts.served(res.Task.ID()); !ok {
+		t.Fatal("not served")
 	}
+	fake.finish("done")
+	waitForgotten(t, ts, res.Task.ID())
 	if _, err := r.ResumeTask(context.Background(), res.Task.ID()); err == nil {
 		t.Fatal("tasks/get found a forgotten task")
 	}
 }
 
-func TestAdoptedTaskWithATakenIDGetsAFreshOne(t *testing.T) {
+// Expiry counts from adoption, whatever Created the task states.
+func TestAdoptedTaskExpiresFromAdoptionNotItsCreated(t *testing.T) {
+	fake := newFakeTask(t, "theirs")
+	fake.st.Created = time.Now().Add(-48 * time.Hour)
+	ts, r := adoptFixture(t, 400*time.Millisecond, func() agenttool.Task { return fake })
+	res := handBack(t, r)
+	fake.finish("done")
+	time.Sleep(100 * time.Millisecond)
+	if _, ok := ts.served(res.Task.ID()); !ok {
+		t.Fatal("forgotten at once: counted from the task's own Created")
+	}
+	waitForgotten(t, ts, res.Task.ID())
+}
+
+func TestAdoptedTaskCancelledThenForgotten(t *testing.T) {
+	fake := newFakeTask(t, "theirs")
+	ts, r := adoptFixture(t, 150*time.Millisecond, func() agenttool.Task { return fake })
+	res := handBack(t, r)
+	if err := res.Task.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.cancels() != 1 {
+		t.Fatalf("cancels %d", fake.cancels())
+	}
+	fake.end(agenttool.TaskCancelled, nil)
+	if st := taskEnd(t, res.Task); st.Status != agenttool.TaskCancelled {
+		t.Fatalf("end %+v", st)
+	}
+	waitForgotten(t, ts, res.Task.ID())
+}
+
+// A task handed back twice is served under two ids, both of them ours.
+func TestAdoptedTaskHandedBackTwiceHasTwoIDs(t *testing.T) {
+	fake := newFakeTask(t, "theirs")
+	_, r := adoptFixture(t, 0, func() agenttool.Task { return fake })
+	a, b := handBack(t, r), handBack(t, r)
+	if a.Task.ID() == b.Task.ID() {
+		t.Fatalf("one id %q", a.Task.ID())
+	}
+	for _, res := range []agenttool.Result{a, b} {
+		st, err := res.Task.State(context.Background())
+		if err != nil || st.Status != agenttool.TaskWorking {
+			t.Fatalf("state %+v, %v", st, err)
+		}
+	}
+}
+
+// The tool's own id is never the served one; a started task with that id
+// stays served under it.
+func TestAdoptedTaskNeverUsesTheToolsID(t *testing.T) {
 	release := make(chan struct{})
 	srv, err := NewServer("adopt", "0", taskTools(release)...)
 	if err != nil {
@@ -220,25 +285,22 @@ func TestAdoptedTaskWithATakenIDGetsAFreshOne(t *testing.T) {
 	f := &tasksFixture{srv: srv, ts: ts, release: release}
 	r := f.connect(t, mcpclient.WithTasks())
 	own := callTask(t, r, "slow")
-	fake := newFakeTask(own.Task.ID())
+	fake := newFakeTask(t, own.Task.ID())
 	got, err := ts.adopt(fake)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.ID() == own.Task.ID() || got.ID() == "" {
-		t.Fatalf("id %q collides with %q", got.ID(), own.Task.ID())
+		t.Fatalf("served id %q is the tool's", got.ID())
 	}
-	if t2, ok := ts.served(got.ID()); !ok || t2.ID() != got.ID() {
-		t.Fatal("not served under its fresh id")
-	}
-	// The started task is still the one served under its id.
-	if t3, ok := ts.served(own.Task.ID()); !ok || t3 == nil {
+	if t3, ok := ts.served(own.Task.ID()); !ok || t3.ID() != own.Task.ID() {
 		t.Fatal("started task lost")
 	}
-	// A task with no id gets one.
-	noID, err := ts.adopt(newFakeTask(""))
-	if err != nil || noID.ID() == "" {
-		t.Fatalf("no id: %q %v", noID.ID(), err)
+	// The server's own task is returned as it is.
+	local, _ := ts.local.Get(own.Task.ID())
+	same, err := ts.adopt(local)
+	if err != nil || same != local {
+		t.Fatalf("own task adopted: %v %v", same, err)
 	}
 	close(release)
 }
@@ -251,7 +313,7 @@ type byValueTask struct {
 }
 
 func TestAnUncomparableTaskIsAdoptedAndRead(t *testing.T) {
-	fake := newFakeTask("by-value")
+	fake := newFakeTask(t, "by-value")
 	_, r := adoptFixture(t, 0, func() agenttool.Task { return byValueTask{parts: []string{"a"}, fakeTask: fake} })
 	res := handBack(t, r)
 	st, err := res.Task.State(context.Background())

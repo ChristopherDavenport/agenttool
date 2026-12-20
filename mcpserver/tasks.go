@@ -361,12 +361,20 @@ func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttoo
 func (ts *TaskServer) expire(t agenttool.Task) {
 	<-t.Done()
 	st, _ := t.State(context.Background())
-	time.AfterFunc(time.Until(st.Created.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
+	from := st.Created
+	if a, ok := t.(interface{ expiryFrom() time.Time }); ok {
+		from = a.expiryFrom()
+	}
+	time.AfterFunc(time.Until(from.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
 }
 
 // adoptedTask is a task a tool handed back that the server's own store does
-// not hold, served under id. It states the server's retention as its TTL
-// and, when the task gives no Created, the time of adoption.
+// not hold, served under id: always one the server made, never the tool's
+// own, which may be guessable, an upstream system's, or hold a "/". It
+// states the server's retention as its TTL. State reports the task's own
+// Created when it has one, else the time of adoption; expiry always
+// counts from the time of adoption, since the task's clock may be another
+// machine's.
 type adoptedTask struct {
 	agenttool.Task
 	id  string
@@ -375,6 +383,9 @@ type adoptedTask struct {
 }
 
 func (a *adoptedTask) ID() string { return a.id }
+
+// expiryFrom is the time an adopted task's TTL runs from.
+func (a *adoptedTask) expiryFrom() time.Time { return a.at }
 
 func (a *adoptedTask) State(ctx context.Context) (agenttool.TaskState, error) {
 	st, err := a.Task.State(ctx)
@@ -402,62 +413,38 @@ func (a adoptedAnswerer) Answer(ctx context.Context, key string, ans agenttool.A
 // sameTask reports whether a and b are the same task. A task type is the
 // tool's own and need not be comparable (a struct held by value with a
 // slice, map or func field): comparing such interface values panics, so
-// two tasks of a type that is not comparable are never the same. One
-// handed back twice is then adopted twice, under two ids.
-func sameTask(a, b agenttool.Task) (same bool) {
+// it is false unless both values are comparable.
+func sameTask(a, b agenttool.Task) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if !reflect.TypeOf(a).Comparable() || !reflect.TypeOf(b).Comparable() {
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
 		return false
 	}
-	// A comparable type can still hold an uncomparable dynamic value in
-	// an interface field.
-	defer func() {
-		if recover() != nil {
-			same = false
-		}
-	}()
 	return a == b
 }
 
-// adopt returns t as the server serves it: t itself when its own store
-// holds it, else a task served from the adopted map under t's own id, or
-// under a fresh one when t has none or the id is taken.
+// adopt returns t as the server serves it: t itself when it is the task
+// the server's own store holds under its id, else a task served from the
+// adopted map under a fresh id. A task handed back twice is adopted twice.
 func (ts *TaskServer) adopt(t agenttool.Task) (agenttool.Task, error) {
 	if own, ok := ts.local.Get(t.ID()); ok && sameTask(own, t) {
 		return t, nil
 	}
-	ts.mu.Lock()
-	for _, a := range ts.adopted {
-		if sameTask(a.Task, t) {
-			ts.mu.Unlock()
-			return a, nil
-		}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("mcpserver: task id: %w", err)
 	}
-	id := t.ID()
-	for {
-		_, taken := ts.adopted[id]
-		if !taken {
-			_, taken = ts.local.Get(id)
-		}
-		if id != "" && !taken {
-			break
-		}
-		b := make([]byte, 16)
-		if _, err := rand.Read(b); err != nil {
-			ts.mu.Unlock()
-			return nil, fmt.Errorf("mcpserver: task id: %w", err)
-		}
-		id = hex.EncodeToString(b)
-	}
+	id := hex.EncodeToString(b)
 	base := &adoptedTask{Task: t, id: id, at: time.Now(), ttl: ts.opts.TTL}
 	var served agenttool.Task = base
 	if ans, ok := t.(agenttool.TaskAnswerer); ok {
 		served = adoptedAnswerer{adoptedTask: base, ans: ans}
 	}
+	ts.mu.Lock()
 	ts.adopted[id] = base
 	ts.mu.Unlock()
+	// Like a started task's, the expiry goroutine lives until the task ends.
 	go ts.expire(served)
 	return served, nil
 }
@@ -529,7 +516,13 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 			if err != nil {
 				return nil, err
 			}
-			return ts.created(ctx, t, r)
+			out, err := ts.created(ctx, t, r)
+			if err != nil {
+				// The client never got the id.
+				ts.forget(t.ID())
+				return nil, err
+			}
+			return out, nil
 		}
 		return res, nil
 	}

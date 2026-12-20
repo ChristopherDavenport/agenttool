@@ -10,9 +10,9 @@ versions may break the API.
 - Fixed: mcpserver serves a task a tool hands back itself. A task in
   `Result.Task` that the server's own store does not hold was answered
   with a create-task result but "Task not found" by tasks/get,
-  tasks/update and tasks/cancel. The server now adopts it under its own
-  id (a fresh one if it has none or the id is taken), serves its state,
-  answers and cancel, and forgets it once ended and its TTL has passed.
+  tasks/update and tasks/cancel. The server now adopts it under a fresh id
+  of its own (never the tool's), serves its state, answers and cancel, and
+  forgets it once ended and its TTL, counted from adoption, has passed.
 
 ## v0.0.41 - 2026-12-18
 
