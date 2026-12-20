@@ -7,6 +7,11 @@ versions may break the API.
 
 ## Unreleased
 
+- Added: `EventsOptions.PrincipalOf`, which names the principal of an
+  events request from its session as well as its `RequestExtra`, so a
+  server on an in-memory or stdio transport, where `extra` is nil, can
+  keep one client's events from another's in `Match` and `Transform`.
+  Nil leaves `Principal` as it was; set, it wins.
 - Fixed: mcpserver serves a task a tool hands back itself. A task in
   `Result.Task` that the server's own store does not hold was answered
   with a create-task result but "Task not found" by tasks/get,
