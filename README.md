@@ -274,7 +274,7 @@ replay. `EventItem` and `EventGapItem` hold an occurrence, or events
 dropped or lost, as items of type `agenttool:event` and
 `agenttool:event_gap` for a request and a record; `EventOf` and
 `EventGapOf` read them back. `mcpclient.WithTasks` and `mcpserver.AddTasks` carry tasks over
-MCP Tasks, and with `TasksOptions.KeepOutput` a task's output too, as a
+MCP Tasks, on protocol 2026-07-28 and later, and with `TasksOptions.KeepOutput` a task's output too, as a
 resource read from an offset; `mcpclient` and `mcpserver` carry events
 over MCP Events.
 

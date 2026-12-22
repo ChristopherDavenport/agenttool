@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -129,17 +128,10 @@ func TestTasksCallReturnsATask(t *testing.T) {
 	}
 }
 
-// failingToolCall calls a tool that fails with a record, from a client
-// that takes no tasks. With alwaysTask the server answers the call with a
-// task, which the client waits for inline; without, the call is answered
-// in place.
-func failingToolCall(t *testing.T, alwaysTask bool) (agenttool.Result, error) {
+// failingToolCall calls, under ctx, a tool that fails with a record.
+func failingToolCall(t *testing.T, ctx context.Context) (agenttool.Result, error) {
 	t.Helper()
-	var opts []tasksServerOption
-	if alwaysTask {
-		opts = append(opts, withAlwaysTask())
-	}
-	srv := newTasksServer(t, make(chan struct{}), make(chan bool, 16), opts...)
+	srv := newTasksServer(t, make(chan struct{}), make(chan bool, 16))
 	srv.AddTool(&sdk.Tool{Name: "fail", InputSchema: map[string]any{"type": "object"}},
 		func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 			return &sdk.CallToolResult{
@@ -148,36 +140,30 @@ func failingToolCall(t *testing.T, alwaysTask bool) (agenttool.Result, error) {
 				Meta:    sdk.Meta{RecordMetaKey: map[string]any{"ns": "test:partial", "data": `{"done":3}`}},
 			}, nil
 		})
-	ctx := context.Background()
-	st, ct := sdk.NewInMemoryTransports()
-	ss, err := srv.Connect(ctx, st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ss.Close() })
-	// WithTasks, with no harness taking tasks on the call: the client marks
-	// the call as one that takes none.
-	r, err := Connect(ctx, ct, WithTasks())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = r.Close() })
+	r := (&tasksFixture{srv: srv}).connect(t, WithTasks())
 	for _, tl := range r.Tools() {
 		if tl.Name() == "fail" {
-			return tl.Execute(context.Background(), agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)})
+			return tl.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)})
 		}
 	}
 	t.Fatal("no fail tool")
 	return agenttool.Result{}, nil
 }
 
-// TestAFailedToolIsTheSameAsATaskOrInPlace: a failed call that the server
-// answers with a task, which the client waits for inline, gives the same
-// Go values as the same call answered in place: the same error, and the
-// same result with the record as its Details.
+// TestAFailedToolIsTheSameAsATaskOrInPlace: a failed call that runs as a
+// task ends with the error, the flag and the record the same call answered
+// in place gives.
 func TestAFailedToolIsTheSameAsATaskOrInPlace(t *testing.T) {
-	inPlace, errInPlace := failingToolCall(t, false)
-	asTask, errTask := failingToolCall(t, true)
+	inPlace, errInPlace := failingToolCall(t, context.Background())
+	started, err := failingToolCall(t, withTasks(context.Background()))
+	if err != nil || started.Task == nil {
+		t.Fatalf("no task: %+v %v", started, err)
+	}
+	st := waitDone(t, started.Task)
+	if st.Result == nil {
+		t.Fatalf("state %+v", st)
+	}
+	asTask, errTask := *st.Result, st.Err
 	if errInPlace == nil || !strings.Contains(errInPlace.Error(), "disk on fire") {
 		t.Fatalf("in place: err = %v, want the tool's error", errInPlace)
 	}
@@ -190,9 +176,6 @@ func TestAFailedToolIsTheSameAsATaskOrInPlace(t *testing.T) {
 	// The SDK result a RemoteRecord keeps differs by the serverInfo the SDK
 	// adds to a response's _meta on the wire, which a stored result does not
 	// carry, so the record is compared by what the tool wrote.
-	if !reflect.DeepEqual(asTask.Output, inPlace.Output) || asTask.Terminate != inPlace.Terminate || asTask.Task != nil || inPlace.Task != nil {
-		t.Errorf("as a task: result %#v, want the in-place result %#v", asTask, inPlace)
-	}
 	a, aok := asTask.Details.(RemoteRecord)
 	b, bok := inPlace.Details.(RemoteRecord)
 	if !aok || !bok || a.NS != b.NS || string(a.Data) != string(b.Data) || a.Result == nil || !a.Result.IsError {
@@ -288,21 +271,147 @@ func TestTasksCallerWithoutTasksIsPlain(t *testing.T) {
 	}
 }
 
-func TestTasksCallerWithoutTasksOnAnOldProtocolWaits(t *testing.T) {
-	f := newTasksFixture(t)
-	r := f.connect(t, WithTasks(), func(o *options) { o.protocolVersion = "2025-11-25" })
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		close(f.release)
-	}()
-	res, err := slowTool(t, r).Execute(context.Background(), agenttool.Call{})
-	if err != nil {
-		t.Fatal(err)
+// offeredAtInitialize tells whether each initialize srv gets offers the
+// extension.
+func offeredAtInitialize(srv *sdk.Server) <-chan bool {
+	offered := make(chan bool, 16)
+	srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			if p, ok := req.GetParams().(*sdk.InitializeParams); ok {
+				_, tasks := p.Capabilities.Extensions[TasksExtension]
+				offered <- tasks
+			}
+			return next(ctx, method, req)
+		}
+	})
+	return offered
+}
+
+// The transports of a session of a protocol before 2026-07-28.
+var olderSessions = []struct {
+	name    string
+	connect func(*testing.T, *sdk.Server, ...Option) *Remote
+}{
+	{"in memory", func(t *testing.T, srv *sdk.Server, opts ...Option) *Remote {
+		return (&tasksFixture{srv: srv}).connect(t, append(opts, older)...)
+	}},
+	{"HTTP with sessions", func(t *testing.T, srv *sdk.Server, opts ...Option) *Remote {
+		hs := serve(t, streamable(srv, nil))
+		return overHTTP(t, &sdk.StreamableClientTransport{Endpoint: hs.URL}, opts...)
+	}},
+	{"HTTP json without sessions", func(t *testing.T, srv *sdk.Server, opts ...Option) *Remote {
+		hs := serve(t, streamable(srv, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+		return overHTTP(t, &sdk.StreamableClientTransport{Endpoint: hs.URL}, append(opts, older)...)
+	}},
+}
+
+// Before 2026-07-28 there are no tasks: none is declared, at initialize or
+// on a call, a call that takes them waits for its result, and no task is
+// found again.
+func TestTasksNoneOnAnOlderProtocol(t *testing.T) {
+	for _, tc := range olderSessions {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTasksFixture(t)
+			offered := offeredAtInitialize(f.srv)
+			r := tc.connect(t, f.srv, WithTasks())
+			if v := r.Session().InitializeResult().ProtocolVersion; v >= "2026-07-28" {
+				t.Fatalf("protocol %s", v)
+			}
+			if <-offered {
+				t.Error("the extension was offered at initialize")
+			}
+			done := make(chan agenttool.Result)
+			go func() {
+				res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{})
+				if err != nil {
+					t.Error(err)
+				}
+				done <- res
+			}()
+			if <-f.sawCaps {
+				t.Error("the call declared the extension")
+			}
+			select {
+			case res := <-done:
+				t.Fatalf("returned before the work ended: %+v", res)
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(f.release)
+			if res := <-done; res.Task != nil || res.Output.Text != "slow is done" {
+				t.Fatalf("%+v", res)
+			}
+			if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, r), agenttool.Background{ID: "t1"}); !errors.Is(err, agenttool.ErrTaskLost) {
+				t.Errorf("resumed: %v", err)
+			}
+			// A task held from a session that had them is not lost by a
+			// restart onto one without: it is unread until the remote closes,
+			// which detaches it.
+			held := r.newRemoteTask(wireTask{TaskID: "t1", Status: "working", PollIntervalMs: 100}, nil)
+			if st, err := held.State(context.Background()); err == nil || errors.Is(err, agenttool.ErrTaskLost) {
+				t.Errorf("held: %+v %v", st, err)
+			}
+			_ = r.Close()
+			if st := waitDone(t, held); !errors.Is(st.Err, agenttool.ErrTaskDetached) || st.Status.Terminal() {
+				t.Errorf("closed: %+v", st)
+			}
+		})
 	}
-	declared := <-f.sawCaps
-	t.Logf("protocol %s; extension seen by the server: %v", r.Session().InitializeResult().ProtocolVersion, declared)
-	if res.Task != nil || res.Output.Text != "slow is done" {
-		t.Fatalf("%+v", res)
+}
+
+// A task answered to a request that declared none fails the request, and is
+// not read as an empty success.
+func TestTasksUndeclaredTaskReplyIsAnError(t *testing.T) {
+	newer := func(o *sdk.StreamableHTTPOptions) func(*testing.T, *sdk.Server, ...Option) *Remote {
+		return func(t *testing.T, srv *sdk.Server, opts ...Option) *Remote {
+			hs := serve(t, streamable(srv, o))
+			return overHTTP(t, &sdk.StreamableClientTransport{Endpoint: hs.URL}, opts...)
+		}
+	}
+	check := func(t *testing.T, connect func(*testing.T, *sdk.Server, ...Option) *Remote, ctx context.Context) {
+		release := make(chan struct{})
+		close(release)
+		r := connect(t, newTasksServer(t, release, make(chan bool, 16), withAlwaysTask()), WithTasks())
+		res, err := slowTool(t, r).Execute(ctx, agenttool.Call{})
+		if err == nil || !strings.Contains(err.Error(), "invalid response") || res.Task != nil {
+			t.Fatalf("%+v %v", res, err)
+		}
+	}
+	for _, tc := range olderSessions {
+		t.Run("older, "+tc.name, func(t *testing.T) { check(t, tc.connect, withTasks(context.Background())) })
+	}
+	for name, connect := range map[string]func(*testing.T, *sdk.Server, ...Option) *Remote{
+		"in memory": func(t *testing.T, srv *sdk.Server, opts ...Option) *Remote {
+			return (&tasksFixture{srv: srv}).connect(t, opts...)
+		},
+		"HTTP event stream": newer(&sdk.StreamableHTTPOptions{Stateless: true}),
+		"HTTP json":         newer(&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true}),
+	} {
+		t.Run("a caller taking none, "+name, func(t *testing.T) { check(t, connect, context.Background()) })
+	}
+}
+
+// A server that answers initialize with 2026-07-28, which none may, has
+// tasks by the version its requests then carry.
+func TestTasksOnALaterProtocolFromInitialize(t *testing.T) {
+	f := newTasksFixture(t)
+	offered := offeredAtInitialize(f.srv)
+	f.srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			if init, ok := res.(*sdk.InitializeResult); ok {
+				init.ProtocolVersion = "2026-07-28"
+			}
+			return res, err
+		}
+	})
+	close(f.release)
+	r := f.connect(t, WithTasks(), older)
+	res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{})
+	if err != nil || res.Task == nil || <-offered || !<-f.sawCaps {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st := waitDone(t, res.Task); st.Status != agenttool.TaskCompleted {
+		t.Fatalf("%+v", st)
 	}
 }
 

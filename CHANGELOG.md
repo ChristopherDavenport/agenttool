@@ -5,6 +5,35 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed (breaking): MCP Tasks are used only over protocol 2026-07-28 and
+  later, which the extension is defined for, by mcpclient and mcpserver
+  alike. A Streamable HTTP server that keeps sessions is served 2025-11-25
+  by the SDK, so **tasks over Streamable HTTP need a stateless handler**
+  (`StreamableHTTPOptions.Stateless`). Over an older protocol, such a
+  server's included, a long tool now holds its call until it ends instead
+  of handing back a task, `ResumeTask` answers
+  `agenttool.ErrTaskLost`, the tasks methods are refused and initialize no
+  longer carries the extension on either side. A task reply to a request
+  that did not declare tasks fails the call; mcpclient used to wait for
+  such a task inside the call.
+- Fixed: against a Streamable HTTP server older than 2026-07-28, an
+  mcpclient with `WithTasks` never got the messages the server sends on its
+  own, such as that a tool was added later, and sent no
+  Mcp-Protocol-Version; against a newer one its notice of a cancelled call
+  lacked that header and Mcp-Method. A `StreamableClientTransport` is now
+  rewritten in its HTTP client, not by wrapping its connection. One inside
+  a transport of the caller's own is still wrapped, with the old limit.
+  Over any transport, a cancelled call is no longer remembered for the
+  life of the connection.
+- Fixed: mcpclient took a `TaskMetaKey` that a server put in an ordinary
+  result for a task, and handed back a `Result.Task` from a call that had
+  declared none.
+- Fixed: mcpserver answered a client that asked initialize for 2026-07-28,
+  and was agreed an older version, with a tool's questions as the call's
+  result, which such a client reads as an empty success.
+
 ## v0.0.44 - 2026-12-21
 
 - Added: mcpclient's `WithQuestionsAsResults`, with `RefuseQuestions`

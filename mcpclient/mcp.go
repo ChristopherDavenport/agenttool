@@ -691,7 +691,7 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 	}
 	s.tasksCtx, s.endTasks = context.WithCancel(context.Background())
 	if o.tasks {
-		t = &tasksTransport{inner: t}
+		t = taskReplies(t)
 	}
 
 	clientOpts := o.clientOpts
@@ -1329,13 +1329,11 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		// input, not an outcome: read as one, it is an empty success.
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: the server needs input the client did not give; multi round-trip handling is off", remote)
 	}
-	if wt, imm, ok := callTaskOf(res); ok && s.opts.tasks {
-		r, err := s.taskCallResult(ctx, res, wt, imm)
-		text := strings.Join(said, "\n")
-		if err != nil {
-			return r, noticed(text, err)
-		}
-		return headed(r, text), nil
+	// A task comes only of a call that declared tasks, whatever a result
+	// says.
+	_, takes := agenttool.TasksFrom(ctx)
+	if wt, imm, ok := callTaskOf(res); ok && s.opts.tasks && takes && tasksSession(l.session) {
+		return headed(s.taskCallResult(res, wt, imm), strings.Join(said, "\n")), nil
 	}
 	if s.seen.Load() == before && !plan.readOnly {
 		// The server may notify after it answers, and the reference

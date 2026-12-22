@@ -5,7 +5,10 @@
 // description and Parameters become the MCP tool definition, and the
 // SDK's handler decodes the call, runs Execute and maps the output back
 // to MCP content. The official Go SDK owns transports (stdio, streamable
-// HTTP) and protocol negotiation.
+// HTTP) and protocol negotiation. A host serving streamable HTTP sets
+// [sdk.StreamableHTTPOptions.PropagateRequestCancellation], since the
+// protocol, from 2026-07-28, has a server cancel a request its client
+// disconnects from and the SDK does not unless asked.
 //
 //	server, err := mcpserver.NewServer("files", "1.0", readFile, writeFile)
 //	...
@@ -435,7 +438,7 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 		var r *run
 		reqCtx := ctx
 		if caps, ok := elicitation(req.Session); ok {
-			if roundTrips(req.Session) {
+			if roundTrips(req.Params.Meta) {
 				r = &run{session: sessionID(req.Session), caps: caps, asks: make(chan *ask), done: make(chan struct{}), over: make(chan struct{})}
 				ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
 				ctx = agenttool.ContextWithElicitor(ctx, r.elicit)

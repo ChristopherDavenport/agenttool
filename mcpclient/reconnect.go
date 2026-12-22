@@ -564,7 +564,7 @@ func (s *Remote) reconnect(ctx context.Context, old *link) (*link, ReconnectInfo
 		return nil, ReconnectInfo{}, fmt.Errorf("dial: %w", err)
 	}
 	if s.opts.tasks {
-		t = &tasksTransport{inner: t}
+		t = taskReplies(t)
 	}
 	session, err := s.client.Connect(ctx, t, s.sessionOpts)
 	if err != nil {
