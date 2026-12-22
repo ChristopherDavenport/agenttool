@@ -99,7 +99,13 @@ func (s *Remote) ResourceTools() []agenttool.Tool {
 					return agenttool.Result{}, errors.New("invalid arguments: uri: required")
 				}
 				return s.resourceRequest(ctx, readResourceName, func(ctx context.Context, session *sdk.ClientSession) (agenttool.Result, error) {
-					res, err := session.ReadResource(ctx, &sdk.ReadResourceParams{URI: args.URI})
+					read := session.ReadResource
+					if s.opts.questions != nil {
+						read = func(ctx context.Context, p *sdk.ReadResourceParams) (*sdk.ReadResourceResult, error) {
+							return readWhole(ctx, session, p)
+						}
+					}
+					res, err := read(ctx, &sdk.ReadResourceParams{URI: args.URI})
 					if err != nil {
 						return agenttool.Result{}, err
 					}
@@ -108,6 +114,31 @@ func (s *Remote) ResourceTools() []agenttool.Tool {
 			}, opts(readResourceName)...))
 	}
 	return tools
+}
+
+// readWhole reads a resource where the SDK's multi round-trip handling
+// may be off: a server shedding load is asked again, and one that needs
+// input, which a resource read has no way to give, is an error rather
+// than an empty resource.
+func readWhole(ctx context.Context, session *sdk.ClientSession, p *sdk.ReadResourceParams) (*sdk.ReadResourceResult, error) {
+	for shed := 0; ; shed++ {
+		res, err := session.ReadResource(ctx, p)
+		if err != nil || !res.NeedsInput() {
+			return res, err
+		}
+		if len(res.InputRequests) == 0 && shed < maxShed {
+			continue
+		}
+		asked := "it did not say for what"
+		for k, r := range res.InputRequests {
+			asked = fmt.Sprintf("question %q", clip(k, maxName))
+			if e, ok := r.(*sdk.ElicitParams); ok {
+				asked += ": " + oneLine(e.Message, maxMessageRunes)
+			}
+			break
+		}
+		return nil, fmt.Errorf("reading %s needs input, which a resource read cannot give (%s)", p.URI, asked)
+	}
 }
 
 func orEmpty(args json.RawMessage) json.RawMessage {

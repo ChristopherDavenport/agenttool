@@ -31,7 +31,7 @@ const maxBlobOffset = 1 << 53
 // number from 0 to 2^53 is refused, since the caller places the bytes by it.
 func readBlob(ctx context.Context, session *sdk.ClientSession, uri string, offset int64) ([]byte, int64, error) {
 	q := url.Values{"offset": {strconv.FormatInt(offset, 10)}}
-	res, err := session.ReadResource(ctx, &sdk.ReadResourceParams{URI: uri + "?" + q.Encode()})
+	res, err := readWhole(ctx, session, &sdk.ReadResourceParams{URI: uri + "?" + q.Encode()})
 	if err != nil {
 		return nil, 0, err
 	}

@@ -406,6 +406,8 @@ type toolRef struct {
 	remote, name string
 	gen          int64
 	def          string
+	// continues is that the tool takes [ContinueArgument].
+	continues bool
 }
 
 // definition is what a listed tool is, for telling whether a restarted

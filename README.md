@@ -194,6 +194,16 @@ answers by rule names one of the last two, and an answer that names
 nobody is the user's. The name crosses MCP in the elicitation result's
 `_meta`, so a server's tool knows a rule's yes from a person's.
 
+With mcpclient's `WithQuestionsAsResults()` a server's question is the
+model's to answer instead, as MCP 2026-07-28's multi round-trip requests
+allow: the call completes with the server's questions, its words marked
+`  | `, and the model's next call of the tool carries the answers in the
+`mcp_continue` argument with the token that result gave. The arguments
+must be the first call's, so a policy approves what is sent; a model that
+does not know the answer asks whoever it works for. Only form questions
+are offered. No elicitor is asked a server's question, and a harness's own
+permission asks are unaffected.
+
 ## The harness's own tools
 
 A workspace tool is built with what it acts on: a directory, a

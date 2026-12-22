@@ -132,10 +132,12 @@ type options struct {
 	setups         []func(*sdk.Client) error
 	onRefreshError func(error)
 	elicitation    bool
-	events         bool
-	tasks          bool
-	claims         bool
-	hints          bool
+	// questions is [WithQuestionsAsResults]'s, nil without it.
+	questions *questionOptions
+	events    bool
+	tasks     bool
+	claims    bool
+	hints     bool
 	// host is the roots and log messages the host takes part in; see
 	// [WithRoots] and [WithLogging].
 	host hostOptions
@@ -507,6 +509,10 @@ func WithRefreshError(fn func(error)) Option {
 // [agenttool.Answer.By], and its note, [agenttool.Answer.Note], have no
 // place in MCP's result, so they cross in its _meta under
 // [AnswerMetaKey].
+//
+// [WithQuestionsAsResults] takes the other course: the question is the
+// call's result and the model's next call answers it, and no elicitor is
+// asked.
 func WithElicitation() Option {
 	return func(o *options) { o.elicitation = true }
 }
@@ -621,6 +627,8 @@ type Remote struct {
 	// are under mu, and sending is only added to under mu while closed is
 	// false.
 	running map[int64]runningCall
+	// pending holds the questions returned as results, waiting.
+	pending questionStore
 	callSeq atomic.Int64
 	sending sync.WaitGroup
 	closed  bool
@@ -645,15 +653,18 @@ type claimEntry struct {
 	remote string
 	meta   ToolMeta
 	def    string
+	// continues is that the tool takes [ContinueArgument].
+	continues bool
 }
 
 // runningCall is a call in flight: its context, the stop that ends it
-// with a cause, and the limiter that stops it on a timeout, nil without
-// one.
+// with a cause, the limiter that stops it on a timeout, nil without one,
+// and what an older server asked during it.
 type runningCall struct {
-	ctx  context.Context
-	stop context.CancelCauseFunc
-	lim  *limiter
+	ctx   context.Context
+	stop  context.CancelCauseFunc
+	lim   *limiter
+	notes *callNotes
 }
 
 // callPlan is what a listed tool's calls are made under: whether the
@@ -708,7 +719,13 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 		c := *clientOpts.Capabilities
 		caps = &c
 	}
-	if o.elicitation && clientOpts.ElicitationHandler == nil {
+	if o.questions != nil {
+		// The questions are the call's result, so the SDK must not answer
+		// them itself; and only a form can go through a model.
+		clientOpts.ElicitationHandler = s.elicit
+		clientOpts.MultiRoundTrip = &sdk.MultiRoundTripOptions{Disabled: true}
+		caps.Elicitation = &sdk.ElicitationCapabilities{Form: &sdk.FormElicitationCapabilities{}}
+	} else if o.elicitation && clientOpts.ElicitationHandler == nil {
 		clientOpts.ElicitationHandler = s.elicit
 		// The SDK offers form elicitation alone for a handler, and a
 		// server then refuses to ask by URL, which is how a tool asks for
@@ -920,7 +937,7 @@ func (s *Remote) list(ctx context.Context, l *link) ([]agenttool.Tool, map[strin
 		}
 		tools = append(tools, rt)
 		meta, _ := ToolMetaOf(t)
-		claims[rt.Name()] = claimEntry{remote: t.Name, meta: meta, def: def}
+		claims[rt.Name()] = claimEntry{remote: t.Name, meta: meta, def: def, continues: s.continues(t)}
 	}
 	return tools, claims, nil
 }
@@ -1061,8 +1078,18 @@ func (s *Remote) wrap(l *link, t *sdk.Tool, def string) (agenttool.Tool, error) 
 		opts = append(opts, agenttool.WithResource(meta.Resource))
 	}
 	ref := toolRef{remote: remote, name: name, gen: l.gen, def: def}
+	if s.opts.questions != nil {
+		schema, ref.continues = withContinue(schema)
+	}
 	opts = append(opts, s.claimOptions(l, ref, meta)...)
 	if fn, ok := latest(s.opts.confined, remote, name); ok {
+		if ref.continues {
+			confined := fn
+			fn = func(ctx context.Context, args json.RawMessage) (bool, string) {
+				args, _ = splitContinue(args)
+				return confined(ctx, args)
+			}
+		}
 		opts = append(opts, agenttool.WithConfined(fn))
 	}
 	if a, ok := AnnotationsOf(t); ok {
@@ -1089,6 +1116,22 @@ func (s *Remote) wrap(l *link, t *sdk.Tool, def string) (agenttool.Tool, error) 
 	return agenttool.NewFunc(name, t.Description, schema, func(ctx context.Context, call agenttool.Call) (agenttool.Result, error) {
 		return s.call(ctx, ref, plan, call)
 	}, opts...), nil
+}
+
+// continues reports whether the remote adds [ContinueArgument] to t.
+func (s *Remote) continues(t *sdk.Tool) bool {
+	if s.opts.questions == nil {
+		return false
+	}
+	schema := []byte(`{"type":"object"}`)
+	if t.InputSchema != nil {
+		var err error
+		if schema, err = json.Marshal(t.InputSchema); err != nil {
+			return false
+		}
+	}
+	_, ok := withContinue(schema)
+	return ok
 }
 
 // AnnotationsOf maps a remote tool's annotations, reporting false when
@@ -1149,6 +1192,10 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
+	var cont *continuation
+	if ref.continues {
+		args, cont = splitContinue(args)
+	}
 	params := &sdk.CallToolParams{Name: remote, Arguments: args}
 	params.Meta = s.opts.host.callMeta()
 	s.markNoTasks(ctx, params)
@@ -1194,7 +1241,8 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		s.mu.Unlock()
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: %w", remote, ErrClosed)
 	}
-	s.running[id] = runningCall{ctx: ctx, stop: stop, lim: lim}
+	notes := &callNotes{}
+	s.running[id] = runningCall{ctx: ctx, stop: stop, lim: lim, notes: notes}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -1210,35 +1258,58 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		}
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: %w", remote, err)
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return agenttool.Result{}, fmt.Errorf("mcp: call %q: %w", remote, ErrClosed)
+	rounds := 0
+	if cont != nil {
+		w, responses, token, err := s.pending.resume(ctx, remote, args, cont)
+		if err == nil && !s.pending.take(token) {
+			err = errNoQuestion
+		}
+		if err != nil {
+			return agenttool.Result{IsError: true}, fmt.Errorf("mcp: call %q: %w", remote, err)
+		}
+		params.InputResponses, params.RequestState, rounds = responses, w.state, w.rounds
 	}
-	s.sending.Add(1)
-	s.mu.Unlock()
-	// The requests of the call outlive it by the one that answers
-	// its open questions cancel, so they run detached, and are
-	// cancelled with the call when there are none, which without
-	// elicitation is always.
-	c := &ownCall{remote: s, ctx: ctx, lim: lim}
-	send, cancel := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), ownCallKey{}, c))
-	defer context.AfterFunc(ctx, func() {
-		if c.answeringCancel() {
-			time.AfterFunc(s.cancelGrace, cancel)
-		} else {
-			cancel()
-		}
-	})()
 	before := s.seen.Load()
-	res, err := s.callTool(ctx, send, cancel, l.session, params)
-	if err != nil {
-		if s.opts.dial != nil && ctx.Err() == nil && cut(ctx, l, err) {
-			// Not sent again: the server may have run it, and a call that
-			// ran twice is worse than one that failed.
-			err = fmt.Errorf("%w while the call was in flight; it may or may not have run, and was not sent again: %w", ErrSessionEnded, err)
+	res, err := s.send(ctx, lim, l, notes, params)
+	// said is what the client answered for the model, without asking it.
+	var said []string
+	for shed := 0; err == nil && res.NeedsInput() && s.opts.questions != nil; {
+		if len(res.InputRequests) == 0 {
+			// The server is shedding load and wants the request again.
+			if shed++; shed > maxShed {
+				err = fmt.Errorf("the server asked for the request again more than %d times", maxShed)
+				break
+			}
+		} else {
+			if rounds++; rounds > maxRounds {
+				return agenttool.Result{IsError: true}, fmt.Errorf("mcp: call %q: the server kept asking for input, %d times over; the call was stopped", remote, maxRounds)
+			}
+			r, rerr := s.sortRequests(ctx, res.InputRequests, ref.continues)
+			if rerr != nil {
+				err = rerr
+				break
+			}
+			if len(r.keys) > 0 {
+				first, derr := decodeArgs(args)
+				if derr != nil {
+					err = fmt.Errorf("arguments: %w", derr)
+					break
+				}
+				token := s.pending.put(&waiting{tool: remote, args: first, state: res.RequestState, shown: r.shown, preset: r.preset, rounds: rounds, until: time.Now().Add(s.opts.questions.ttl)})
+				r.notes = append(append(said, notes.all()...), r.notes...)
+				return headed(agenttool.Text(resultText(ref.name, token, r)), s.restartNotice(l)), nil
+			}
+			said = append(said, r.notes...)
+			params.InputResponses = r.preset
 		}
-		return agenttool.Result{}, fmt.Errorf("mcp: call %q: %w", remote, err)
+		if res.RequestState != "" {
+			params.RequestState = res.RequestState
+		}
+		res, err = s.send(ctx, lim, l, notes, params)
+	}
+	said = append(said, notes.all()...)
+	if err != nil {
+		return agenttool.Result{}, noticed(strings.Join(said, "\n"), fmt.Errorf("mcp: call %q: %w", remote, err))
 	}
 	if res.NeedsInput() {
 		// The SDK answers a server's questions and calls again unless the
@@ -1247,7 +1318,12 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: the server needs input the client did not give; multi round-trip handling is off", remote)
 	}
 	if wt, imm, ok := callTaskOf(res); ok && s.opts.tasks {
-		return s.taskCallResult(ctx, res, wt, imm)
+		r, err := s.taskCallResult(ctx, res, wt, imm)
+		text := strings.Join(said, "\n")
+		if err != nil {
+			return r, noticed(text, err)
+		}
+		return headed(r, text), nil
 	}
 	if s.seen.Load() == before && !plan.readOnly {
 		// The server may notify after it answers, and the reference
@@ -1265,7 +1341,10 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 	}
 	// The server answered, so this is the result a restart's notice
 	// goes on.
-	notice := s.restartNotice(l)
+	if n := s.restartNotice(l); n != "" {
+		said = append([]string{n}, said...)
+	}
+	notice := strings.Join(said, "\n")
 	r, err := resultOf(res, notice)
 	if err == nil && !r.IsError && plan.out != nil {
 		if err := plan.out.check(res); err != nil {
@@ -1276,6 +1355,38 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		}
 	}
 	return r, err
+}
+
+// send makes one tools/call of a call on l and returns its outcome.
+func (s *Remote) send(ctx context.Context, lim *limiter, l *link, notes *callNotes, params *sdk.CallToolParams) (*sdk.CallToolResult, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrClosed
+	}
+	s.sending.Add(1)
+	s.mu.Unlock()
+	// The requests of the call outlive it by the one that answers
+	// its open questions cancel, so they run detached, and are
+	// cancelled with the call when there are none, which without
+	// elicitation is always.
+	c := &ownCall{remote: s, ctx: ctx, lim: lim, notes: notes}
+	send, cancel := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), ownCallKey{}, c))
+	defer context.AfterFunc(ctx, func() {
+		if c.answeringCancel() {
+			time.AfterFunc(s.cancelGrace, cancel)
+		} else {
+			cancel()
+		}
+	})()
+	sent := *params
+	res, err := s.callTool(ctx, send, cancel, l.session, &sent)
+	if err != nil && s.opts.dial != nil && ctx.Err() == nil && cut(ctx, l, err) {
+		// Not sent again: the server may have run it, and a call that
+		// ran twice is worse than one that failed.
+		err = fmt.Errorf("%w while the call was in flight; it may or may not have run, and was not sent again: %w", ErrSessionEnded, err)
+	}
+	return res, err
 }
 
 // noticedError is an error whose message a restart's notice heads; see
@@ -1357,6 +1468,7 @@ type ownCall struct {
 	remote *Remote
 	ctx    context.Context
 	lim    *limiter
+	notes  *callNotes
 
 	mu        sync.Mutex
 	asking    int  // questions with the elicitor
@@ -1402,6 +1514,9 @@ func (s *Remote) elicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk.Elici
 	nobody := &sdk.ElicitResult{Action: string(agenttool.ActionCancel), Meta: answerMeta(agenttool.Answer{By: agenttool.ByPolicy})}
 	if req == nil || req.Params == nil {
 		return nobody, nil
+	}
+	if s.opts.questions != nil {
+		return s.unanswerable(ctx, req, nobody)
 	}
 	var callCtx context.Context
 	var lim *limiter
@@ -1475,6 +1590,31 @@ func (s *Remote) elicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk.Elici
 		return nil, fmt.Errorf("mcp: elicitation answer: unknown action %q", ans.Action)
 	}
 	return res, nil
+}
+
+// unanswerable answers a question a server sent in the middle of a call,
+// under [WithQuestionsAsResults], where no call of the model's can answer
+// it: cancel, and a note on the call's result when the call can be told.
+func (s *Remote) unanswerable(ctx context.Context, req *sdk.ElicitRequest, nobody *sdk.ElicitResult) (*sdk.ElicitResult, error) {
+	var callCtx context.Context
+	var notes *callNotes
+	if own, _ := ctx.Value(ownCallKey{}).(*ownCall); own != nil && own.remote == s {
+		callCtx, notes = own.ctx, own.notes
+	} else if c, ok := s.soleCall(); ok {
+		callCtx, notes = c.ctx, c.notes
+	} else {
+		return nobody, nil
+	}
+	q, err := elicitationOf(req.Params)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: %w", err)
+	}
+	if refuse := s.opts.questions.refuse; refuse != nil && q.URL == "" && refuse(callCtx, q) {
+		notes.add(note("The server's request was refused by this harness:", q.Message))
+		return &sdk.ElicitResult{Action: string(agenttool.ActionDecline), Meta: nobody.Meta}, nil
+	}
+	notes.add(note("The server asked a question during the call, which could not be answered in it; it was answered cancel:", q.Message))
+	return nobody, nil
 }
 
 // answerMeta is the _meta of an elicitation result for ans: who gave

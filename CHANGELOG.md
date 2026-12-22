@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: mcpclient's `WithQuestionsAsResults`, with `RefuseQuestions`
+  and `QuestionTTL`, and the `ContinueArgument` (`mcp_continue`). A
+  server's multi round-trip request completes the call with its questions
+  as the result, and the model's next call of the tool answers them,
+  entitled by the token the result gave. Only form questions are offered,
+  URL ones are cancelled, a server before 2026-07-28 and a task's question
+  are answered cancel and noted, and no elicitor is asked. Off by default.
+
 ## v0.0.43 - 2026-12-21
 
 - Added: `TaskNotifier`, an optional interface of a task whose `Changed`

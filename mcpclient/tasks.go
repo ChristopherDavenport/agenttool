@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -418,6 +420,11 @@ type remoteTask struct {
 	fresh   time.Time
 	epoch   int
 	changed chan struct{}
+	// declined is the keys of the questions answered cancel under
+	// [WithQuestionsAsResults], and said what the task's message says of
+	// them.
+	declined map[string]bool
+	said     []string
 }
 
 // newRemoteTask is the handle on the task wt, from a result whose _meta
@@ -533,7 +540,7 @@ func (t *remoteTask) snapshot() agenttool.TaskState {
 // or error. It reports whether the task has ended.
 // epoch is the one the read began under.
 func (t *remoteTask) set(wt wireTask, seed bool, epoch int) bool {
-	st := stateOf(wt)
+	st := t.read(wt)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.ended {
@@ -677,7 +684,46 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 		// An answer came while this read was out: it is not the state.
 		return t.State(ctx)
 	}
-	return stateOf(wt), nil
+	return t.read(wt), nil
+}
+
+// read is the state of wt as the task reports it. Under
+// [WithQuestionsAsResults] nobody is asked a task's question: each is
+// answered cancel, and the task's message says it was asked.
+func (t *remoteTask) read(wt wireTask) agenttool.TaskState {
+	st := stateOf(wt)
+	if t.s.opts.questions == nil {
+		return st
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key, q := range st.Questions {
+		if t.declined[key] {
+			continue
+		}
+		if t.declined == nil {
+			t.declined = map[string]bool{}
+		}
+		t.declined[key] = true
+		if len(t.said) < maxShown {
+			t.said = append(t.said, "the server asked a question of the task, which was answered cancel: "+strconv.Quote(oneLine(q.Message, maxMessageRunes)))
+		}
+		go func() {
+			err := t.Answer(t.s.tasksCtx, key, agenttool.Answer{Action: agenttool.ActionCancel, By: agenttool.ByPolicy})
+			if err != nil {
+				t.mu.Lock()
+				delete(t.declined, key) // the next read tries again
+				t.mu.Unlock()
+			}
+		}()
+	}
+	if len(st.Questions) > 0 {
+		st.Status, st.Questions = agenttool.TaskWorking, nil
+	}
+	if len(t.said) > 0 {
+		st.Message = strings.TrimPrefix(st.Message+"\n"+strings.Join(t.said, "\n"), "\n")
+	}
+	return st
 }
 
 // Cancel implements [agenttool.Task] with tasks/cancel; the poll then
