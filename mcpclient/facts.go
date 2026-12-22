@@ -281,6 +281,7 @@ func (s *Remote) facts(ctx context.Context, calls []FactsCall, first bool) (_ []
 	var ask []factsCall
 	var at []int
 	var metas []ToolMeta
+	var conts []*continuation
 	for i, c := range calls {
 		e, ok := entries[c.Name]
 		if !ok {
@@ -290,7 +291,12 @@ func (s *Remote) facts(ctx context.Context, calls []FactsCall, first bool) (_ []
 		if !s.factsOn(l) || (!e.meta.Facts && !(e.meta.Replay && s.claimsOn(l))) {
 			continue
 		}
-		ask = append(ask, factsCall{Name: e.remote, Arguments: c.Args})
+		args, cont := c.Args, (*continuation)(nil)
+		if e.continues {
+			args, cont = splitContinue(args)
+		}
+		ask = append(ask, factsCall{Name: e.remote, Arguments: args})
+		conts = append(conts, cont)
 		at = append(at, i)
 		metas = append(metas, e.meta)
 	}
@@ -303,6 +309,9 @@ func (s *Remote) facts(ctx context.Context, calls []FactsCall, first bool) (_ []
 	}
 	for j, i := range at {
 		out[i] = answerFor(got[j], metas[j], s.claimsOn(l))
+		if len(out[i].Facts.Rewrite) > 0 {
+			out[i].Facts.Rewrite = joinContinue(out[i].Facts.Rewrite, conts[j])
+		}
 	}
 	return out, false, nil
 }
@@ -402,16 +411,26 @@ func (s *Remote) claimOptions(l *link, ref toolRef, meta ToolMeta) []agenttool.O
 	var opts []agenttool.Option
 	if meta.Facts {
 		opts = append(opts, agenttool.WithFacts(func(ctx context.Context, args json.RawMessage) (agenttool.Facts, error) {
+			var cont *continuation
+			if ref.continues {
+				args, cont = splitContinue(args)
+			}
 			a, err := s.askOne(ctx, ref, args)
 			if err != nil {
 				return agenttool.Facts{}, err
 			}
 			f, _, err := a.claim(!trusted)
+			if len(f.Rewrite) > 0 {
+				f.Rewrite = joinContinue(f.Rewrite, cont)
+			}
 			return f, err
 		}))
 	}
 	if meta.Replay && trusted {
 		opts = append(opts, agenttool.WithReplay(func(ctx context.Context, args json.RawMessage) agenttool.Replay {
+			if ref.continues {
+				args, _ = splitContinue(args)
+			}
 			a, err := s.askOne(ctx, ref, args)
 			if err != nil {
 				return agenttool.ReplayUnknown
