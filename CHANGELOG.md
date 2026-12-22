@@ -5,6 +5,18 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `TaskNotifier`, an optional interface of a task whose `Changed`
+  returns a channel closed when the task's status, message or questions
+  have changed since it was obtained (channel, then `State`, then wait:
+  no change is missed; closes may be spurious; closed once the task
+  ended). `LocalTasks` tasks and mcpclient's remote tasks implement it,
+  so a watcher answers a held task's questions without polling.
+- Changed: mcpclient's `State` on a task returns the poll loop's read
+  when it is younger than the poll interval and no answer or cancel has
+  come since, instead of a `tasks/get` of its own.
+
 ## v0.0.42 - 2026-12-20
 
 - Added: `EventsOptions.PrincipalOf`, which names the principal of an

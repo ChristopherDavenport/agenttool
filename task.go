@@ -108,6 +108,22 @@ type TaskAnswerer interface {
 	Answer(ctx context.Context, key string, a Answer) error
 }
 
+// TaskNotifier is implemented by a [Task] that says when its state
+// changes, so a watcher need not poll [Task.State] for it. Like
+// [TaskAnswerer] it is optional: whoever cares polls a task without it.
+//
+// Changed returns a channel that is closed once the task's state (its
+// status, its message or its questions) has changed since the channel
+// was obtained. The safe order for a caller is to get the channel, read
+// State, then wait on the channel: a change after that State read closes
+// the channel already obtained, so none is missed. A close may be
+// spurious, the state read again being the same; a caller reads State
+// and asks Changed again. Once the task has ended Changed returns a
+// channel that is already closed, and State then no longer changes.
+type TaskNotifier interface {
+	Changed() <-chan struct{}
+}
+
 // TaskResumer is an optional property of a tool whose tasks can be
 // found again after the process that started them ended. On resuming a
 // session, a harness hands it the latest started [Background] record of
@@ -439,6 +455,9 @@ type localTask struct {
 	// and Get return: the task, or the task with its output.
 	out    *tail
 	handle Task
+	// changed is the channel Changed handed out since the last change,
+	// nil when none was.
+	changed chan struct{}
 }
 
 // outputTask is a local task whose owner keeps its output.
@@ -517,7 +536,30 @@ func (t *localTask) update(fn func(*TaskState)) {
 	}
 	fn(&t.state)
 	t.state.Updated = time.Now().UTC()
+	if t.changed != nil {
+		close(t.changed)
+		t.changed = nil
+	}
 }
+
+// Changed implements [TaskNotifier].
+func (t *localTask) Changed() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.state.Status.Terminal() {
+		return closedChan
+	}
+	if t.changed == nil {
+		t.changed = make(chan struct{})
+	}
+	return t.changed
+}
+
+var closedChan = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
 
 func (t *localTask) ID() string { return t.id }
 

@@ -358,13 +358,14 @@ type Task interface {
 }
 type TaskAnswerer interface { Answer(ctx, key, Answer) error }
 type TaskOutput interface { Output(ctx, since int64) (text []byte, next int64, err error) }
+type TaskNotifier interface { Changed() <-chan struct{} } // closed when the state changed since obtained
 ```
 
 `Done` is how a harness learns of the end, in every binding. A remote
 handle closes it from a push where the binding has one, and from polling
 at the owner's interval where it does not.
 
-`TaskAnswerer` and `TaskOutput` are optional properties of a handle. An
+`TaskAnswerer`, `TaskOutput` and `TaskNotifier` are optional properties of a handle. An
 owner implements them on the handle itself: a wrapper that adds one
 hides the others, so an owner that keeps output says so with a field
 (`LocalTasks.KeepOutput`), not a wrapper.
@@ -935,7 +936,7 @@ trigger, names no record and is not held to it.
 
 | Contract | Go |
 | --- | --- |
-| task handle | `Task`; optional `TaskAnswerer`, `TaskOutput` |
+| task handle | `Task`; optional `TaskAnswerer`, `TaskOutput`, `TaskNotifier` |
 | a snapshot | `TaskState`, `TaskStatus` |
 | harness consent to tasks | `Tasks` on the context: `ContextWithTasks`, `TasksFrom` |
 | a tool becoming a task | `RunAsTask`, `RunAsTaskFunc`; `Result.Task` |
