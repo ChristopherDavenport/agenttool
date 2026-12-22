@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.45 - 2026-12-22
 
 - Changed (breaking): MCP Tasks are used only over protocol 2026-07-28 and
   later, which the extension is defined for, by mcpclient and mcpserver
