@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -133,7 +134,7 @@ func readWhole(ctx context.Context, session *sdk.ClientSession, p *sdk.ReadResou
 		for k, r := range res.InputRequests {
 			asked = fmt.Sprintf("question %q", clip(k, maxName))
 			if e, ok := r.(*sdk.ElicitParams); ok {
-				asked += ": " + oneLine(e.Message, maxMessageRunes)
+				asked += ": " + strconv.Quote(oneLine(e.Message, maxMessageRunes))
 			}
 			break
 		}

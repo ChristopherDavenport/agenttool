@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +65,83 @@ func TestQuestionsAsResultsManyRounds(t *testing.T) {
 	t.Logf("after %d answered rounds: %v", rounds, err)
 	if rounds != 8 || err == nil || !strings.Contains(err.Error(), "kept asking") {
 		t.Errorf("after %d rounds: %q, %v", rounds, res.Output.Text, err)
+	}
+}
+
+// A call that stops asking the model tells the server, so the parked tool
+// is freed at once rather than when the server abandons it.
+func TestQuestionsAsResultsCapFreesTheTool(t *testing.T) {
+	ended := make(chan agenttool.Action, 1)
+	tool := agenttool.NewFunc("deploy", "asks until told to stop", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+		ask, ok := agenttool.ElicitorFrom(ctx)
+		if !ok {
+			return agenttool.Result{}, errors.New("no elicitor")
+		}
+		for {
+			a, err := ask(ctx, confirm)
+			if err != nil || a.Action == agenttool.ActionCancel {
+				ended <- a.Action
+				return agenttool.Text("stopped"), err
+			}
+		}
+	})
+	s := roundTrip(t, newServer(t, "deployer", tool), mcpclient.WithQuestionsAsResults())
+	res, err := callVia(t, s, context.Background())
+	for i := 0; err == nil && i < 20; i++ {
+		res, err = answerDeploy(t, s, context.Background(), res.Output.Text, keyIn.FindStringSubmatch(res.Output.Text)[1], `{"action":"decline"}`)
+	}
+	select {
+	case a := <-ended:
+		if a != agenttool.ActionCancel {
+			t.Errorf("the tool heard %q, want cancel", a)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the tool is still parked")
+	}
+}
+
+// The server's facts for an answering call are the first call's, and its
+// rewrite keeps the answers.
+func TestQuestionsAsResultsFacts(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	tool := agenttool.NewFunc("deploy", "asks", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+		return agenttool.Text("ran"), nil
+	}, agenttool.WithFacts(func(_ context.Context, args json.RawMessage) (agenttool.Facts, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, string(args))
+		return agenttool.Facts{Rewrite: json.RawMessage(`{"env":"prod"}`)}, nil
+	}))
+	s := roundTrip(t, newServer(t, "deployer", tool), mcpclient.WithClaims(), mcpclient.WithQuestionsAsResults())
+	const first = `{"env":"prod"}`
+	const retry = `{"env":"prod","mcp_continue":{"request":"r","answers":{}}}`
+	a, _, err := claimsOf(t, s, "deploy", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := claimsOf(t, s, "deploy", retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := s.Facts(context.Background(), mcpclient.FactsCall{Name: "deploy", Args: json.RawMessage(retry)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, got := range seen {
+		if got != first {
+			t.Errorf("the server was asked about %s, want %s", got, first)
+		}
+	}
+	if len(seen) != 3 || string(a.Rewrite) != first {
+		t.Errorf("asked %d times, first rewrite %s", len(seen), a.Rewrite)
+	}
+	for _, f := range []agenttool.Facts{b, batch[0].Facts} {
+		if string(f.Rewrite) != retry {
+			t.Errorf("rewrite = %s, want %s", f.Rewrite, retry)
+		}
 	}
 }
 

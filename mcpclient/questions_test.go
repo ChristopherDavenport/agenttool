@@ -5,9 +5,12 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,7 +117,8 @@ func TestQuestionsAsResultsRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done, err := run(t, s, reply(`{"n":1}`, token(t, second), `{"q1":{"action":"decline"}}`))
+	// The first call's bytes are sent, whatever form the retry wrote.
+	done, err := run(t, s, reply(`{"n":1e0}`, token(t, second), `{"q1":{"action":"decline"}}`))
 	if want := `args {"n":1} state secret-state-2 q1=declinenull`; err != nil || done != want {
 		t.Errorf("done = %q, %v; want %q", done, err, want)
 	}
@@ -128,12 +132,13 @@ func TestQuestionsAsResultsRefusals(t *testing.T) {
 	}
 	id := token(t, first)
 	for name, tc := range map[string]struct{ args, want string }{
-		"invalid content": {reply(`{"a":"x"}`, id, `{"q0":{"action":"accept","content":{"env":"qa","name":"n"}}}`), `"env"`},
+		"invalid content": {reply(`{"a":"x"}`, id, `{"q0":{"action":"accept","content":{"env":"qa","name":"n"}}}`), `\"env\"`},
 		"missing field":   {reply(`{"a":"x"}`, id, `{"q0":{"action":"accept","content":{}}}`), "requires"},
 		"unknown key":     {reply(`{"a":"x"}`, id, `{"zz":{"action":"decline"}}`), "no question"},
 		"no answer":       {reply(`{"a":"x"}`, id, `{}`), "no question is answered"},
 		"changed args":    {reply(`{"a":"y"}`, id, accept), "arguments must be the same"},
 		"missing args":    {reply(`{}`, id, accept), "arguments must be the same"},
+		"huge number":     {reply(`{"a":1e9999999}`, id, accept), "arguments must be the same"},
 		"wrong token":     {reply(`{"a":"x"}`, strings.Repeat("0", 32), accept), "no longer waiting"},
 	} {
 		if _, err := run(t, s, tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -316,4 +321,135 @@ func TestQuestionsAsResultsResource(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "needs input") || !strings.Contains(err.Error(), "who?") {
 		t.Errorf("err = %v", err)
 	}
+}
+
+func TestSameJSONNumbers(t *testing.T) {
+	long := strings.Repeat("1", maxNumber+1)
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"1", "1.0", true},
+		{"100", "1e2", true},
+		{"1e9999999", "1e9999999", true}, // the same text costs nothing
+		{"1e9999999", "10e9999998", false},
+		{"1e401", "10e400", false},
+		{long, long + ".0", false},
+	} {
+		a, _ := decodeArgs(json.RawMessage(tc.a))
+		b, _ := decodeArgs(json.RawMessage(tc.b))
+		if got := sameJSON(a, b); got != tc.want {
+			t.Errorf("sameJSON(%.20s, %.20s) = %v", tc.a, tc.b, got)
+		}
+	}
+}
+
+func TestQuestionsAsResultsShedDoesNotResendAnswers(t *testing.T) {
+	var got []string
+	s := asResults(t, asking(`{"type":"object"}`, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		got = append(got, fmt.Sprintf("%s:%d", req.Params.RequestState, len(req.Params.InputResponses)))
+		switch req.Params.RequestState {
+		case "":
+			return needs("one", sdk.InputRequestMap{"q0": nameQuestion("who?")}), nil
+		case "one":
+			return needs("two", sdk.InputRequestMap{}), nil
+		}
+		return textResult("done"), nil
+	}))
+	first, err := run(t, s, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := run(t, s, reply(`{}`, token(t, first), accept)); err != nil || done != "done" {
+		t.Fatalf("done = %q, %v", done, err)
+	}
+	if want := ":0 one:1 two:0"; strings.Join(got, " ") != want {
+		t.Errorf("requests = %q, want %q", got, want)
+	}
+}
+
+func TestQuestionsAsResultsOneRetryATime(t *testing.T) {
+	var sent atomic.Int32
+	s := asResults(t, asking(`{"type":"object"}`, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		if req.Params.RequestState == "" {
+			return needs("s", sdk.InputRequestMap{"q0": nameQuestion("who?")}), nil
+		}
+		sent.Add(1)
+		return textResult("done"), nil
+	}))
+	first, err := run(t, s, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, args := lookup(t, s, "ask"), json.RawMessage(reply(`{}`, token(t, first), accept))
+	var wg sync.WaitGroup
+	var done atomic.Int32
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := tl.Execute(context.Background(), agenttool.Call{ID: "c", Args: args})
+			switch {
+			case err == nil:
+				done.Add(1)
+			case !errors.Is(err, errNoQuestion):
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if sent.Load() != 1 || done.Load() != 1 {
+		t.Errorf("sent %d, succeeded %d; want 1 of each", sent.Load(), done.Load())
+	}
+}
+
+// closing calls ask with args and closes the remote while the server holds
+// the request.
+func closing(t *testing.T, s *Remote, started chan struct{}, args string) error {
+	t.Helper()
+	tl := lookup(t, s, "ask")
+	done := make(chan error, 1)
+	go func() {
+		_, err := tl.Execute(context.Background(), agenttool.Call{ID: "c", Args: json.RawMessage(args)})
+		done <- err
+	}()
+	<-started
+	go func() { _ = s.Close() }()
+	return <-done
+}
+
+func TestClosedDuringACall(t *testing.T) {
+	want := `mcp: call "ask": ` + ErrClosed.Error()
+	holding := func(started chan struct{}) *sdk.Server {
+		return asking(`{"type":"object"}`, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			if req.Params.RequestState == "" && string(req.Params.Arguments) == `{"ask":true}` {
+				return needs("s", sdk.InputRequestMap{"q0": nameQuestion("who?")}), nil
+			}
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+	}
+	t.Run("off leaves the error as it was", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		err := closing(t, connect(t, holding(started)), started, `{}`)
+		if !errors.Is(err, ErrClosed) || err.Error() != want {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+		if noticed("", err) != err {
+			t.Error("an empty notice changed the error")
+		}
+	})
+	t.Run("an answer lost is said", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		s := asResults(t, holding(started))
+		first, err := run(t, s, `{"ask":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = closing(t, s, started, reply(`{"ask":true}`, token(t, first), accept))
+		if !errors.Is(err, ErrClosed) || !strings.Contains(err.Error(), "no longer waiting") {
+			t.Errorf("err = %v", err)
+		}
+	})
 }

@@ -79,6 +79,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1267,6 +1268,8 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		if err != nil {
 			return agenttool.Result{IsError: true}, fmt.Errorf("mcp: call %q: %w", remote, err)
 		}
+		// The retry is the original request, byte for byte.
+		args, params.Arguments = w.raw, w.raw
 		params.InputResponses, params.RequestState, rounds = responses, w.state, w.rounds
 	}
 	before := s.seen.Load()
@@ -1280,8 +1283,12 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 				err = fmt.Errorf("the server asked for the request again more than %d times", maxShed)
 				break
 			}
+			// Asked for again with nothing asked: the answers are not
+			// sent a second time.
+			params.InputResponses = nil
 		} else {
 			if rounds++; rounds > maxRounds {
+				s.giveUp(ctx, lim, l, notes, params, res)
 				return agenttool.Result{IsError: true}, fmt.Errorf("mcp: call %q: the server kept asking for input, %d times over; the call was stopped", remote, maxRounds)
 			}
 			r, rerr := s.sortRequests(ctx, res.InputRequests, ref.continues)
@@ -1295,7 +1302,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 					err = fmt.Errorf("arguments: %w", derr)
 					break
 				}
-				token := s.pending.put(&waiting{tool: remote, args: first, state: res.RequestState, shown: r.shown, preset: r.preset, rounds: rounds, until: time.Now().Add(s.opts.questions.ttl)})
+				token := s.pending.put(&waiting{tool: remote, args: first, raw: slices.Clone(args), state: res.RequestState, shown: r.shown, preset: r.preset, rounds: rounds, until: time.Now().Add(s.opts.questions.ttl)})
 				r.notes = append(append(said, notes.all()...), r.notes...)
 				return headed(agenttool.Text(resultText(ref.name, token, r)), s.restartNotice(l)), nil
 			}
@@ -1308,6 +1315,11 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		res, err = s.send(ctx, lim, l, notes, params)
 	}
 	said = append(said, notes.all()...)
+	if err != nil && cont != nil {
+		// The token was taken before sending, and the server may or may
+		// not have read the answers, so they are not offered again.
+		err = fmt.Errorf("%w; the question is no longer waiting: call the tool again without %q to start over", err, ContinueArgument)
+	}
 	if err != nil {
 		return agenttool.Result{}, noticed(strings.Join(said, "\n"), fmt.Errorf("mcp: call %q: %w", remote, err))
 	}
@@ -1355,6 +1367,27 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		}
 	}
 	return r, err
+}
+
+// giveUp answers cancel every question of res, in one more request whose
+// result is dropped, when a call stops asking the model: the server's tool
+// hears that nobody chose rather than waiting until the server abandons
+// it. It waits no longer than the cancel grace, and its failure changes
+// nothing.
+func (s *Remote) giveUp(ctx context.Context, lim *limiter, l *link, notes *callNotes, params *sdk.CallToolParams, res *sdk.CallToolResult) {
+	responses := sdk.InputResponseMap{}
+	for k, r := range res.InputRequests {
+		if _, ok := r.(*sdk.ElicitParams); ok {
+			responses[k] = &sdk.ElicitResult{Action: string(agenttool.ActionCancel), Meta: answerMeta(agenttool.Answer{By: agenttool.ByPolicy})}
+		}
+	}
+	params.InputResponses = responses
+	if res.RequestState != "" {
+		params.RequestState = res.RequestState
+	}
+	ctx, stop := context.WithTimeout(ctx, s.cancelGrace)
+	defer stop()
+	_, _ = s.send(ctx, lim, l, notes, params)
 }
 
 // send makes one tools/call of a call on l and returns its outcome.

@@ -40,6 +40,8 @@ const (
 	maxFields          = 16
 	maxEnum            = 16
 	maxName            = 64 // bytes of a key, a field name or an enum value
+	maxNumber          = 64 // bytes of a number compared by value
+	maxExponent        = 400
 )
 
 // QuestionOption configures [WithQuestionsAsResults].
@@ -101,6 +103,14 @@ func QuestionTTL(d time.Duration) QuestionOption {
 //
 // The server's words in a result are untrusted: each of their lines is
 // marked "  | " and they are shortened.
+//
+// What waits is kept per remote, not per caller, so one busy caller can
+// push out another's question. A fork that copies a transcript holds its
+// tokens, and whichever answers first uses one. Nothing is cleared on a
+// reconnect: the server checks its own requestState. An answering call is
+// a call of the tool like any other, so a grant that always allows the
+// tool lets answers leave without anyone being asked; a rule tells an
+// answering call by the presence of [ContinueArgument].
 func WithQuestionsAsResults(opts ...QuestionOption) Option {
 	return func(o *options) {
 		q := &questionOptions{ttl: defaultQuestionTTL}
@@ -116,6 +126,7 @@ func WithQuestionsAsResults(opts ...QuestionOption) Option {
 type waiting struct {
 	tool string // the tool's name on the server
 	args any    // the first call's arguments, decoded
+	raw  json.RawMessage
 	// state is the server's requestState.
 	state string
 	// shown is the questions the model was asked, and preset the
@@ -300,7 +311,7 @@ func (s *questionStore) resume(ctx context.Context, tool string, args json.RawMe
 		a := agenttool.Answer{Action: answers[k].Action, Content: answers[k].Content, By: agenttool.ByAgent}
 		if err := q.Check(a); err != nil {
 			// The error can quote the server's form.
-			wrong = append(wrong, fmt.Sprintf("question %s: %s", strconv.Quote(k), oneLine(err.Error(), maxMessageRunes)))
+			wrong = append(wrong, fmt.Sprintf("question %s: %s", strconv.Quote(k), strconv.Quote(oneLine(err.Error(), maxMessageRunes))))
 			continue
 		}
 		res := &sdk.ElicitResult{Action: string(a.Action), Meta: answerMeta(a)}
@@ -367,12 +378,27 @@ func sameJSON(a, b any) bool {
 		if x == y {
 			return true
 		}
-		p, ok1 := new(big.Rat).SetString(string(x))
-		q, ok2 := new(big.Rat).SetString(string(y))
+		p, ok1 := rational(x)
+		q, ok2 := rational(y)
 		return ok1 && ok2 && p.Cmp(q) == 0
 	default:
 		return a == b
 	}
+}
+
+// rational reads a number for comparing, and refuses one whose value
+// would be costly to build: a model writes these.
+func rational(n json.Number) (*big.Rat, bool) {
+	s := string(n)
+	if len(s) > maxNumber {
+		return nil, false
+	}
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		if e, err := strconv.Atoi(s[i+1:]); err != nil || e > maxExponent || e < -maxExponent {
+			return nil, false
+		}
+	}
+	return new(big.Rat).SetString(s)
 }
 
 // round is one input_required result, sorted: what the model is asked,
