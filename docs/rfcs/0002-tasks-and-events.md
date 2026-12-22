@@ -990,7 +990,9 @@ Events:
 | deduplication | by `eventId` within the subscription |
 | a server's emitted events | mcpserver's `Events` with an emit buffer, served from what tools emit |
 
-**mcpclient** `WithTasks` declares the extension, turns a
+**mcpclient** `WithTasks` declares the extension on requests of
+2026-07-28 and later, never at `initialize`, so over an older protocol a
+call is answered when its work ends; it turns a
 `CreateTaskResult` into a `Result` whose `Task` is a remote handle
 (polling `tasks/get`, `tasks/cancel`, `tasks/update`), sets `Mcp-Name`
 through `TaskHeaders`, and makes the remote's tools resume tasks
@@ -1004,11 +1006,13 @@ arguments. A harness runs it as
 any other source, through the same inbox, records and consent as a
 tool's events; it keeps no MCP-only path.
 
-**mcpserver** `AddTasks`, for a client that declared the extension,
+**mcpserver** `AddTasks`, for a request of 2026-07-28 or later whose
+client declared the extension in it,
 puts a `LocalTasks` (with `AskThroughTask`) on each call's context,
 answers a call whose tool handed back a task with `CreateTaskResult`,
 serves `tasks/get`, `tasks/update` and `tasks/cancel` from it, checks
-`Mcp-Name`, and advertises the extension. `MissingTasksCapability` is
+`Mcp-Name`, and advertises the extension to `server/discover`.
+`MissingTasksCapability` is
 the -32021 a tool that must run as a task returns to a client without
 the extension.
 
@@ -1021,9 +1025,10 @@ which has no Tasks support, at these costs:
 - the server side is receiving middleware on `tools/call`, returning a
   result type of its own, and custom methods;
 - the SDK client decodes a `resultType: "task"` reply as an empty,
-  successful `CallToolResult` and loses the task, so the client wraps
-  the transport's connection and rewrites that reply before the SDK
-  reads it;
+  successful `CallToolResult` and loses the task, so the client rewrites
+  that reply before the SDK reads it: over Streamable HTTP in the HTTP
+  client, leaving the SDK's connection as it is, else around the
+  connection;
 - the SDK sets no `Mcp-Name` on a custom method, so a round tripper
   does;
 - the SDK's `subscriptions/listen` has no `taskIds` filter and cannot

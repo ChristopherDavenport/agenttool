@@ -5,7 +5,6 @@ package mcpclient
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"mime"
@@ -14,8 +13,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-const lastEventIDHeader = "Last-Event-ID"
 
 // taskReplyHTTP is a copy of st whose HTTP client rewrites, around the
 // round tripper st's client has. Neither st nor its client is changed.
@@ -26,15 +23,7 @@ func taskReplyHTTP(st *sdk.StreamableClientTransport) *sdk.StreamableClientTrans
 		hc = http.DefaultClient
 	}
 	client := *hc
-	// The bound on one server-sent event held here, as MaxEventSize is
-	// documented: 0 is the SDK's default, and a negative value is none. The
-	// SDK itself (v1.8.0) applies no bound over this transport for 0, so an
-	// event over the default is passed on as it came and it reads it.
-	limit := st.MaxEventSize
-	if limit == 0 {
-		limit = sdk.DefaultMaxEventSize
-	}
-	client.Transport = &tasksRoundTripper{next: hc.Transport, calls: newTaskCalls(), maxEvent: limit}
+	client.Transport = &tasksRoundTripper{next: hc.Transport, calls: newTaskCalls(), maxEvent: st.MaxEventSize}
 	out.HTTPClient = &client
 	return &out
 }
@@ -43,9 +32,11 @@ func taskReplyHTTP(st *sdk.StreamableClientTransport) *sdk.StreamableClientTrans
 // carries one message; a reply is a message as JSON, or a stream of
 // server-sent events, each a message.
 type tasksRoundTripper struct {
-	next     http.RoundTripper // nil is [http.DefaultTransport]
-	calls    *taskCalls
-	maxEvent int // no bound unless positive
+	next  http.RoundTripper // nil is [http.DefaultTransport]
+	calls *taskCalls
+	// maxEvent is the transport's MaxEventSize, the SDK's bound on one
+	// server-sent event: none unless positive.
+	maxEvent int
 }
 
 func (rt *tasksRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -57,33 +48,18 @@ func (rt *tasksRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	// A GET naming a last event may resume a call's stream.
-	var resumes string
-	if req.Method == http.MethodGet {
-		if resumes = req.Header.Get(lastEventIDHeader); resumes != "" {
-			call = rt.calls.resumed(resumes)
-		}
-	}
 	res, err := next.RoundTrip(req)
-	// A resumption that fails is tried again, so only a call's own request
-	// failing ends it here.
-	failed := err != nil || res.StatusCode < 200 || res.StatusCode >= 300
-	if failed {
-		if req.Method == http.MethodPost {
-			rt.calls.forget(call)
-		}
+	if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 {
+		rt.calls.forget(call)
 		return res, err
 	}
 	switch mediaType(res.Header) {
 	case "application/json":
 		res.Body = &jsonReply{inner: res.Body, rt: rt, call: call}
 	case "text/event-stream":
-		rt.calls.taken(resumes)
-		res.Body = &sseReply{inner: res.Body, rt: rt, ctx: req.Context(), call: call}
+		res.Body = &sseReply{inner: res.Body, rt: rt, call: call}
 	default:
-		if req.Method == http.MethodPost {
-			rt.calls.forget(call)
-		}
+		rt.calls.forget(call)
 		return res, nil
 	}
 	res.ContentLength = -1
@@ -92,11 +68,11 @@ func (rt *tasksRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 // request is req as it is to be sent, and the id of the tools/call it
-// carries, else nil. Only the POST of a marked tools/call is changed, in
-// a clone. Its _meta loses the mark and the extension; the method, the
-// name, the arguments and the protocol version, which the Mcp- headers
-// repeat, stay as they were. A body that is not one message, such as a
-// batch, is sent as it is.
+// records, else nil. Only the POST of an initialize offering tasks, or of
+// a marked tools/call, is changed, in a clone. What it loses is the mark
+// and the extension; the method, the name, the arguments and the protocol
+// version, which the Mcp- headers repeat, stay as they were. A body that
+// is not one message, such as a batch, is sent as it is.
 func (rt *tasksRoundTripper) request(req *http.Request) (*http.Request, any, error) {
 	if req.Method != http.MethodPost || req.Body == nil || mediaType(req.Header) != "application/json" {
 		return req, nil, nil
@@ -172,31 +148,6 @@ func (rt *tasksRoundTripper) rewrite(data []byte) ([]byte, bool) {
 	return b, true
 }
 
-// resumed is the call whose stream is resumed from the event last, nil
-// for none.
-func (c *taskCalls) resumed(last string) any {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.resume[last]
-}
-
-// taken says the stream from the event last has been resumed.
-func (c *taskCalls) taken(last string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.resume, last)
-}
-
-// resumeAt says the stream of the call with id stopped at the event last,
-// without its reply.
-func (c *taskCalls) resumeAt(last string, id any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.calls[id] {
-		c.resume[last] = id
-	}
-}
-
 // jsonReply is a reply body holding one message, read and rewritten when
 // it is first read, so that the response is handed on at once.
 type jsonReply struct {
@@ -237,8 +188,7 @@ func (j *jsonReply) Close() error {
 type sseReply struct {
 	inner io.ReadCloser
 	rt    *tasksRoundTripper
-	ctx   context.Context // the request's: the call's, for a call's stream
-	call  any             // the tools/call the stream answers, else nil
+	call  any // the tools/call the stream answers, else nil
 
 	chunk []byte
 	event []byte // the event read so far
@@ -246,7 +196,6 @@ type sseReply struct {
 	line  int    // the length so far of the line being read
 	cr    bool   // the last byte ended a line with CR
 	over  bool   // the event passed the bound, and goes on as it comes
-	last  string // the last event id of the stream
 	ended bool
 	err   error
 }
@@ -324,7 +273,7 @@ func (s *sseReply) take(b []byte) {
 func (s *sseReply) flush() {
 	event := s.event
 	s.event = nil
-	var name, id string
+	var name string
 	var data []byte
 	hasData := false
 	for rest := event; len(rest) > 0; {
@@ -337,8 +286,6 @@ func (s *sseReply) flush() {
 		switch string(field) {
 		case "event":
 			name = string(bytes.TrimSpace(value))
-		case "id":
-			id = string(bytes.TrimSpace(value))
 		case "data":
 			if hasData {
 				data = append(data, '\n')
@@ -346,9 +293,6 @@ func (s *sseReply) flush() {
 			data = append(data, bytes.TrimSpace(value)...)
 			hasData = true
 		}
-	}
-	if id != "" {
-		s.last = id
 	}
 	// The SDK takes a message from these events only.
 	if len(data) == 0 || (name != "" && name != "message") || !json.Valid(data) {
@@ -390,9 +334,7 @@ func cutLine(b []byte) (line, full, rest []byte) {
 }
 
 // end is the stream's: what is left of an event goes on, and a call with
-// no reply either waits for its stream to be resumed or is dropped, as
-// the SDK resumes a stream that named an event and gives up one that did
-// not.
+// no reply will have none.
 func (s *sseReply) end(err error) {
 	if s.ended {
 		return
@@ -408,12 +350,5 @@ func (s *sseReply) end(err error) {
 			s.event = nil
 		}
 	}
-	if s.call == nil || !s.rt.calls.waiting(s.call) {
-		return
-	}
-	if s.ctx.Err() != nil || s.last == "" {
-		s.rt.calls.forget(s.call)
-		return
-	}
-	s.rt.calls.resumeAt(s.last, s.call)
+	s.rt.calls.forget(s.call)
 }

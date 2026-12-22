@@ -7,6 +7,15 @@ versions may break the API.
 
 ## Unreleased
 
+- Changed (breaking): MCP Tasks are used only over protocol 2026-07-28 and
+  later, which the extension is defined for, by mcpclient and mcpserver
+  alike. Over an older protocol, as between these two over a Streamable
+  HTTP server that keeps sessions, a long tool now holds its call until it
+  ends instead of handing back a task, `ResumeTask` answers
+  `agenttool.ErrTaskLost`, the tasks methods are refused and initialize no
+  longer carries the extension on either side. A task reply to a request
+  that did not declare tasks fails the call; mcpclient used to wait for
+  such a task inside the call.
 - Fixed: against a Streamable HTTP server older than 2026-07-28, an
   mcpclient with `WithTasks` never got the messages the server sends on its
   own, such as that a tool was added later, and sent no

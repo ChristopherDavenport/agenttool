@@ -186,44 +186,22 @@ var byteAtATime = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 // taking none is answered in full.
 func TestTasksOverStreamableHTTP(t *testing.T) {
 	for _, tc := range []struct {
-		name                         string
-		json, stateless, resume, one bool
+		name      string
+		json, one bool
 	}{
 		{name: "event stream"},
 		{name: "event stream a byte at a time", one: true},
 		{name: "json", json: true},
-		{name: "reply on a resumed stream", resume: true},
-		{name: "2026-07-28 event stream", stateless: true},
-		{name: "2026-07-28 json", stateless: true, json: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTasksFixture(t)
-			if tc.resume {
-				// Outermost: the stream is closed before the reply is made.
-				f.srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
-					return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
-						if cr, ok := req.(*sdk.CallToolRequest); ok {
-							cr.Extra.CloseSSEStream(sdk.CloseSSEStreamArgs{RetryAfter: 20 * time.Millisecond})
-							time.Sleep(100 * time.Millisecond)
-						}
-						return next(ctx, method, req)
-					}
-				})
-			}
-			so := &sdk.StreamableHTTPOptions{JSONResponse: tc.json, Stateless: tc.stateless}
-			if tc.resume {
-				so.EventStore = sdk.NewMemoryEventStore(nil)
-			}
 			var rs requests
-			hs := serve(t, rs.around(streamable(f.srv, so)))
+			hs := serve(t, rs.around(streamable(f.srv, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: tc.json})))
 			var base http.RoundTripper
 			if tc.one {
 				base = byteAtATime
 			}
 			r := overHTTP(t, &sdk.StreamableClientTransport{Endpoint: hs.URL, HTTPClient: &http.Client{Transport: TaskHeaders(base)}})
-			if old := r.Session().InitializeResult().ProtocolVersion < "2026-07-28"; old == tc.stateless {
-				t.Fatalf("protocol %s", r.Session().InitializeResult().ProtocolVersion)
-			}
 
 			res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{ID: "a"})
 			if err != nil || res.Task == nil || res.Output.Text != "slow is under way" {
@@ -238,18 +216,13 @@ func TestTasksOverStreamableHTTP(t *testing.T) {
 			if err != nil || plain.Task != nil || plain.Output.Text != "slow is done" {
 				t.Fatalf("taking none: %+v %v", plain, err)
 			}
-			// An older server reads the session's capabilities.
-			if declared := <-f.sawCaps; declared == tc.stateless {
-				t.Errorf("a call taking none declared the extension: %v", declared)
+			if <-f.sawCaps {
+				t.Error("a call taking none declared the extension")
 			}
 			for _, q := range rs.all("tools/call") {
 				if bytes.Contains(q.body, []byte(noTasksMetaKey)) || q.length != int64(len(q.body)) {
 					t.Errorf("sent %d of %d: %s", len(q.body), q.length, q.body)
 				}
-			}
-			resumed := slices.ContainsFunc(rs.all(""), func(q seen) bool { return q.method == http.MethodGet && q.header.Get("Last-Event-ID") != "" })
-			if tc.resume && !resumed {
-				t.Error("no stream was resumed")
 			}
 		})
 	}
@@ -277,7 +250,7 @@ func TestTasksTransportLeavesTheCallersAlone(t *testing.T) {
 		t.Fatalf("the copy does not keep the rest: %+v %+v", got, c)
 	}
 	rt := c.Transport.(*tasksRoundTripper)
-	if rt.next != next || rt.maxEvent != sdk.DefaultMaxEventSize {
+	if rt.next != next || rt.maxEvent != 0 {
 		t.Fatalf("round tripper %+v", rt)
 	}
 	if rt.calls == again.HTTPClient.Transport.(*tasksRoundTripper).calls {
@@ -402,7 +375,7 @@ func streamReply(inner io.ReadCloser, maxEvent int) *sseReply {
 	rt := &tasksRoundTripper{calls: newTaskCalls(), maxEvent: maxEvent}
 	rt.calls.calls[int64(1)] = true
 	rt.calls.calls[int64(2)] = true
-	return &sseReply{inner: inner, rt: rt, ctx: context.Background()}
+	return &sseReply{inner: inner, rt: rt}
 }
 
 func rewritten(t *testing.T) string {
@@ -422,7 +395,7 @@ func TestTasksStreamRewrite(t *testing.T) {
 	kept := []string{
 		": ping", "",
 		"event: message", "id: s_1", "retry: 50", `data: {"jsonrpc":"2.0",`, `data:  "method":"notifications/progress","params":{}}`, ": between", "",
-		`data: {"jsonrpc":"2.0","id":9,"result":{"resultType":"task","taskId":"not ours"}}`, "",
+		`data: {"jsonrpc":"2.0","id":9,"result":{"resultType":"complete","taskId":"not a task"}}`, "",
 		// The SDK takes no message from an event of another name.
 		"event: other", `data: {"jsonrpc":"2.0","id":2,"result":{"resultType":"task","taskId":"y"}}`, "",
 		"id: s_2", "data: ", "",
@@ -438,7 +411,7 @@ func TestTasksStreamRewrite(t *testing.T) {
 			if err != nil || string(got) != want {
 				t.Errorf("%s in %d: %v\n got %q\nwant %q", name, n, err, got, want)
 			}
-			if s.rt.calls.waiting(int64(1)) || !s.rt.calls.waiting(int64(2)) {
+			if s.rt.calls.calls[int64(1)] || !s.rt.calls.calls[int64(2)] {
 				t.Errorf("%s in %d: waiting %v", name, n, s.rt.calls.calls)
 			}
 		}
@@ -513,7 +486,7 @@ type closed struct {
 func (c *closed) Close() error { c.n++; return nil }
 
 // A stream's end passes on what is left, as the SDK would read it, and
-// keeps the call only if it can be resumed; Close closes the inner body.
+// drops a call with no reply; Close closes the inner body.
 func TestTasksStreamEnd(t *testing.T) {
 	last := "id: s_1\ndata: " + taskReply[0] + taskReply[1]
 	got, err := io.ReadAll(streamReply(io.NopCloser(strings.NewReader(last)), 0))
@@ -525,20 +498,15 @@ func TestTasksStreamEnd(t *testing.T) {
 	if !errors.Is(err, cut) || string(got) != last {
 		t.Errorf("a cut event: %v %q", err, got)
 	}
-	for _, tc := range []struct {
-		in     string
-		resume bool
-	}{{": ping\n\n", false}, {"id: s_1\n\n", true}} {
-		inner := &closed{Reader: strings.NewReader(tc.in)}
-		s := streamReply(inner, 0)
-		s.call = int64(1)
-		if _, err := io.ReadAll(s); err != nil {
-			t.Fatal(err)
-		}
-		_ = s.Close()
-		if waiting := s.rt.calls.waiting(int64(1)); waiting != tc.resume || (s.rt.calls.resumed("s_1") != nil) != tc.resume || inner.n != 1 {
-			t.Errorf("%q: waiting %v, resume %v, closed %d", tc.in, waiting, s.rt.calls.resume, inner.n)
-		}
+	inner := &closed{Reader: strings.NewReader(": ping\n\n")}
+	s := streamReply(inner, 0)
+	s.call = int64(1)
+	if _, err := io.ReadAll(s); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	if s.rt.calls.calls[int64(1)] || inner.n != 1 {
+		t.Errorf("waiting %v, closed %d", s.rt.calls.calls, inner.n)
 	}
 }
 
@@ -565,6 +533,26 @@ func TestTasksEventOverMaxEventSizeFailsTheSame(t *testing.T) {
 			t.Errorf("%s the rewriting: %v", name, err)
 		}
 	}
+
+	// A task reply too large to rewrite is an error too.
+	f := newTasksFixture(t)
+	close(f.release)
+	f.srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			if task, ok := res.(*testTaskResult); ok && task.ResultType == "task" {
+				task.StatusMessage = strings.Repeat("x", 1<<13)
+			}
+			return res, err
+		}
+	})
+	tasks := serve(t, streamable(f.srv, &sdk.StreamableHTTPOptions{Stateless: true}))
+	r := overHTTP(t, &sdk.StreamableClientTransport{Endpoint: tasks.URL, MaxEventSize: 4096})
+	ctx, cancel := context.WithTimeout(withTasks(context.Background()), 10*time.Second)
+	defer cancel()
+	if res, err := slowTool(t, r).Execute(ctx, agenttool.Call{}); err == nil || !strings.Contains(err.Error(), "exceeded 4096 bytes") {
+		t.Errorf("a task reply over the bound: %+v %v", res, err)
+	}
 }
 
 // Two calls in flight each get their own task, the later answered first.
@@ -589,7 +577,7 @@ func TestTasksCallsAnsweredInTheOtherOrder(t *testing.T) {
 			})
 			var r *Remote
 			if overWire {
-				hs := serve(t, streamable(f.srv, nil))
+				hs := serve(t, streamable(f.srv, &sdk.StreamableHTTPOptions{Stateless: true}))
 				r = overHTTP(t, &sdk.StreamableClientTransport{Endpoint: hs.URL})
 			} else {
 				r = f.connect(t, WithTasks())
@@ -625,10 +613,10 @@ func TestTasksCallsAnsweredInTheOtherOrder(t *testing.T) {
 	}
 }
 
-func callCount(c *taskCalls) (waiting, resume int) {
+func callCount(c *taskCalls) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.calls), len(c.resume)
+	return len(c.calls)
 }
 
 func eventually(t *testing.T, what string, ok func() bool) {
@@ -677,81 +665,49 @@ func TestTasksKeepNoEndedCall(t *testing.T) {
 			wait(ctx)
 			return &sdk.CallToolResult{}, nil
 		})
-		add("hold-closed", func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-			// Long enough for the test to see the stream waiting.
-			req.Extra.CloseSSEStream(sdk.CloseSSEStreamArgs{RetryAfter: 300 * time.Millisecond})
-			if tok := req.Params.GetProgressToken(); tok != nil {
-				// Said once the stream is resumed, which sends the reply's
-				// headers.
-				time.Sleep(600 * time.Millisecond)
-				_ = req.Session.NotifyProgress(ctx, &sdk.ProgressNotificationParams{ProgressToken: tok, Progress: 1})
-			}
-			wait(ctx)
-			return &sdk.CallToolResult{}, nil
-		})
 		return srv
 	}
 	t.Cleanup(func() { close(release) })
 	client := func(t *testing.T, tr sdk.Transport) *sdk.ClientSession {
 		t.Helper()
-		cs, err := sdk.NewClient(&sdk.Implementation{Name: "c", Version: "0"}, nil).Connect(context.Background(), tr, nil)
+		// A client of its own has to declare the extension for its calls
+		// to be recorded.
+		caps := &sdk.ClientCapabilities{}
+		caps.AddExtension(TasksExtension, nil)
+		cs, err := sdk.NewClient(&sdk.Implementation{Name: "c", Version: "0"}, &sdk.ClientOptions{Capabilities: caps}).Connect(context.Background(), tr, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = cs.Close() })
 		return cs
 	}
-	call := func(cs *sdk.ClientSession, ctx context.Context, name string, meta ...sdk.Meta) <-chan error {
+	call := func(cs *sdk.ClientSession, ctx context.Context, name string) <-chan error {
 		done := make(chan error, 1)
-		params := &sdk.CallToolParams{Name: name}
-		if len(meta) > 0 {
-			params.Meta = meta[0]
-		}
 		go func() {
-			_, err := cs.CallTool(ctx, params)
+			_, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: name})
 			done <- err
 		}()
 		return done
 	}
-	// ends cancels a held call, when its stream waits to be resumed or, with
-	// resumed, once it has been.
-	ends := func(t *testing.T, cs *sdk.ClientSession, calls *taskCalls, name string, resumed bool) {
+	ends := func(t *testing.T, cs *sdk.ClientSession, calls *taskCalls) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		var meta []sdk.Meta
-		if resumed {
-			meta = []sdk.Meta{{"progressToken": "p"}}
-		}
-		done := call(cs, ctx, name, meta...)
+		done := call(cs, ctx, "hold")
 		<-held
-		if name == "hold-closed" {
-			toResume := func(want int) func() bool {
-				return func() bool {
-					_, n := callCount(calls)
-					return n == want
-				}
-			}
-			eventually(t, "a stream to resume", toResume(1))
-			if resumed {
-				eventually(t, "the stream resumed", toResume(0))
-			}
-		} else if n, _ := callCount(calls); n != 1 {
+		if n := callCount(calls); n != 1 {
 			t.Fatalf("%d calls waiting", n)
 		}
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("%s: %v", name, err)
+			t.Fatal(err)
 		}
-		eventually(t, name+" forgotten", func() bool {
-			n, r := callCount(calls)
-			return n == 0 && r == 0
-		})
+		eventually(t, "the call forgotten", func() bool { return callCount(calls) == 0 })
 	}
 	empty := func(t *testing.T, calls *taskCalls, after string) {
 		t.Helper()
-		if n, r := callCount(calls); n != 0 || r != 0 {
-			t.Fatalf("after %s: %d waiting, %d to resume", after, n, r)
+		if n := callCount(calls); n != 0 {
+			t.Fatalf("after %s: %d waiting", after, n)
 		}
 	}
 
@@ -769,11 +725,11 @@ func TestTasksKeepNoEndedCall(t *testing.T) {
 			t.Fatal(err)
 		}
 		empty(t, calls, "a reply")
-		ends(t, cs, calls, "hold", false)
+		ends(t, cs, calls)
 	})
 
 	t.Run("over HTTP", func(t *testing.T) {
-		h := streamable(newServer(), &sdk.StreamableHTTPOptions{EventStore: sdk.NewMemoryEventStore(nil)})
+		h := streamable(newServer(), &sdk.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true})
 		var fault atomic.Value
 		fault.Store("")
 		hs := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -808,9 +764,7 @@ func TestTasksKeepNoEndedCall(t *testing.T) {
 			empty(t, calls, f)
 		}
 		fault.Store("")
-		ends(t, cs, calls, "hold", false)
-		ends(t, cs, calls, "hold-closed", false)
-		ends(t, cs, calls, "hold-closed", true)
+		ends(t, cs, calls)
 		if err := <-call(cs, context.Background(), "ok"); err != nil {
 			t.Fatal(err)
 		}
@@ -855,55 +809,90 @@ func TestTasksCancelledNotificationHeaders(t *testing.T) {
 // A restarted session over HTTP, on the same transport dialled again, is
 // as the first was.
 func TestTasksReconnectOverStreamableHTTP(t *testing.T) {
-	release := make(chan struct{})
-	close(release)
-	srv := newTasksServer(t, release, make(chan bool, 16), withListChanged())
-	var rs requests
-	hs := serve(t, rs.around(streamable(srv, nil)))
-	st := &sdk.StreamableClientTransport{Endpoint: hs.URL}
-	r := overHTTP(t, st, WithReconnect(func(context.Context) (sdk.Transport, error) { return st, nil }))
-	call := func() {
-		t.Helper()
-		res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{ID: "c"})
-		if err != nil || res.Task == nil {
-			t.Fatalf("%+v %v", res, err)
-		}
-		if state := waitDone(t, res.Task); state.Status != agenttool.TaskCompleted {
-			t.Fatalf("task ended %+v", state)
-		}
-	}
-	call()
-	first := r.current()
-	for ss := range srv.Sessions() {
-		_ = ss.Close()
-	}
-	select {
-	case <-first.ended:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the session did not end")
-	}
-	call()
-	if r.current() == first || st.HTTPClient != nil {
-		t.Fatal("no second session, or the caller's transport was changed")
-	}
-	srv.AddTool(&sdk.Tool{Name: "late", InputSchema: map[string]any{"type": "object"}},
-		func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-			return &sdk.CallToolResult{}, nil
+	for _, tc := range []struct {
+		name    string
+		options *sdk.StreamableHTTPOptions
+		tasks   bool
+		gets    int // sessions with a standalone stream
+	}{
+		{name: "before 2026-07-28", gets: 2},
+		{name: "2026-07-28", options: &sdk.StreamableHTTPOptions{Stateless: true}, tasks: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			close(release)
+			srv := newTasksServer(t, release, make(chan bool, 16), withListChanged())
+			var rs requests
+			h := streamable(srv, tc.options)
+			var fail atomic.Bool
+			hs := serve(t, rs.around(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if fail.CompareAndSwap(true, false) {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				h.ServeHTTP(w, r)
+			})))
+			st := &sdk.StreamableClientTransport{Endpoint: hs.URL}
+			r := overHTTP(t, st, WithReconnect(func(context.Context) (sdk.Transport, error) { return st, nil }))
+			call := func() {
+				t.Helper()
+				res, err := slowTool(t, r).Execute(withTasks(context.Background()), agenttool.Call{ID: "c"})
+				if err != nil || (res.Task != nil) != tc.tasks {
+					t.Fatalf("%+v %v", res, err)
+				}
+				if !tc.tasks {
+					if !strings.HasSuffix(res.Output.Text, "slow is done") {
+						t.Fatalf("%+v", res)
+					}
+					return
+				}
+				if state := waitDone(t, res.Task); state.Status != agenttool.TaskCompleted {
+					t.Fatalf("task ended %+v", state)
+				}
+			}
+			call()
+			first := r.current()
+			fail.Store(true)
+			if _, err := slowTool(t, r).Execute(context.Background(), agenttool.Call{ID: "d"}); err == nil {
+				t.Fatal("the call the server lost the session on succeeded")
+			}
+			select {
+			case <-first.ended:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the session did not end")
+			}
+			call()
+			if r.current() == first || st.HTTPClient != nil {
+				t.Fatal("no second session, or the caller's transport was changed")
+			}
+			srv.AddTool(&sdk.Tool{Name: "late", InputSchema: map[string]any{"type": "object"}},
+				func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+					return &sdk.CallToolResult{}, nil
+				})
+			eventually(t, "the tool added after the restart", func() bool {
+				return slices.ContainsFunc(r.Tools(), func(tl agenttool.Tool) bool { return tl.Name() == "late" })
+			})
+			gets := map[string]bool{}
+			for _, q := range rs.all("") {
+				session := q.header.Get("Mcp-Session-Id")
+				if (session != "" || tc.tasks) && q.header.Get("Mcp-Protocol-Version") == "" {
+					t.Errorf("%s %s without Mcp-Protocol-Version", q.method, q.rpc)
+				}
+				if q.method == http.MethodGet {
+					gets[session] = true
+				}
+			}
+			if len(gets) != tc.gets {
+				t.Errorf("standalone streams of %d sessions", len(gets))
+			}
+			for _, q := range rs.all("initialize") {
+				if bytes.Contains(q.body, []byte(TasksExtension)) || q.length != int64(len(q.body)) {
+					t.Errorf("initialize sent %d of %d: %s", len(q.body), q.length, q.body)
+				}
+			}
+			if !tc.tasks && len(rs.all("initialize")) != 2 {
+				t.Errorf("%d initialize", len(rs.all("initialize")))
+			}
 		})
-	eventually(t, "the tool added after the restart", func() bool {
-		return slices.ContainsFunc(r.Tools(), func(tl agenttool.Tool) bool { return tl.Name() == "late" })
-	})
-	gets := map[string]bool{}
-	for _, q := range rs.all("") {
-		session := q.header.Get("Mcp-Session-Id")
-		if session != "" && q.header.Get("Mcp-Protocol-Version") == "" {
-			t.Errorf("%s %s without Mcp-Protocol-Version", q.method, q.rpc)
-		}
-		if q.method == http.MethodGet {
-			gets[session] = true
-		}
-	}
-	if len(gets) != 2 {
-		t.Errorf("standalone streams of %d sessions", len(gets))
 	}
 }

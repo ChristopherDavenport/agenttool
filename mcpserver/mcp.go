@@ -5,7 +5,10 @@
 // description and Parameters become the MCP tool definition, and the
 // SDK's handler decodes the call, runs Execute and maps the output back
 // to MCP content. The official Go SDK owns transports (stdio, streamable
-// HTTP) and protocol negotiation.
+// HTTP) and protocol negotiation. A host serving streamable HTTP sets
+// [sdk.StreamableHTTPOptions.PropagateRequestCancellation], since the
+// protocol, from 2026-07-28, has a server cancel a request its client
+// disconnects from and the SDK does not unless asked.
 //
 //	server, err := mcpserver.NewServer("files", "1.0", readFile, writeFile)
 //	...

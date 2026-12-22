@@ -133,9 +133,8 @@ type tasksServerConfig struct {
 }
 
 // withAlwaysTask makes every tools/call a task, whether or not its caller
-// declared Tasks. A client that takes no tasks has the extension stripped
-// from its requests, so this is how a test gets a task answered to a
-// caller that waits for it inline.
+// declared Tasks, which no server may: how a test gets a task answered to
+// a request that declared none.
 func withAlwaysTask() tasksServerOption {
 	return func(c *tasksServerConfig) { c.alwaysTask = true }
 }

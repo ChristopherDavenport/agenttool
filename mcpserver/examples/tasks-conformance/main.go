@@ -230,7 +230,7 @@ func run(addr string) error {
 	}
 	srv.AddReceivingMiddleware(requiredTasks("failing_job"))
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, &sdk.StreamableHTTPOptions{Stateless: true}))
+	mux.Handle("/mcp", sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, &sdk.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true}))
 	hs := &http.Server{Addr: addr, Handler: mux}
 	go func() {
 		<-ctx.Done()

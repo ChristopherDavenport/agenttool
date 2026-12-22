@@ -111,8 +111,10 @@ type TaskServer struct {
 }
 
 // AddTasks serves MCP Tasks on s for the tools mcpserver serves there.
-// A tools/call whose client declared [TasksExtension] in the request's
-// capabilities runs its tool with a [agenttool.Tasks] on the context,
+// Tasks are used on protocol 2026-07-28 and later, which the extension is
+// defined for. A tools/call of such a request whose client declared
+// [TasksExtension] in the request's capabilities runs its tool with a
+// [agenttool.Tasks] on the context,
 // whose questions go through the task ([agenttool.LocalTasks]
 // AskThroughTask); a tool that hands back a task is answered with a
 // CreateTaskResult carrying the tool's immediate output under
@@ -120,7 +122,13 @@ type TaskServer struct {
 // are served, refused with [TasksCodeMissingCapability] for a client
 // that did not declare the extension and with -32602 for an id the
 // server does not have. The extension is advertised in the server's
-// capabilities.
+// capabilities to server/discover.
+//
+// A request of an older protocol is one of a client that did not declare
+// the extension, whatever it said at initialize: its tools find no
+// [agenttool.Tasks] and run in the call, which is answered when the work
+// ends, the tasks methods are refused, and initialize does not advertise
+// the extension.
 //
 // Tasks live in this process; any client that knows a task's id may
 // read, answer and cancel it, so ids are 128 random bits. The id is the
@@ -332,10 +340,17 @@ func callResultOf(ctx context.Context, res agenttool.Result, err error) *sdk.Cal
 	return errorResult(fmt.Errorf("mcpserver: the task ended %s", st.Status))
 }
 
-// declaresTasks reports whether a request's client declared the
-// extension: in the request's capabilities from 2026-07-28, in the
-// session's before.
-func declaresTasks(caps *sdk.ClientCapabilities) bool {
+// tasksProtocol is the first protocol revision the extension is defined
+// for.
+const tasksProtocol = "2026-07-28"
+
+// takesTasks reports whether req is one tasks are used on: of a revision
+// that has them, with the extension among its client's capabilities.
+func takesTasks[P sdk.Params](req *sdk.ServerRequest[P]) bool {
+	if req.ProtocolVersion() < tasksProtocol {
+		return false
+	}
+	caps := req.ClientCapabilities()
 	if caps == nil {
 		return false
 	}
@@ -488,7 +503,7 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 		}
 		ctr, isCall := req.(*sdk.CallToolRequest)
 		var slot *taskSlot
-		if isCall && method == "tools/call" && declaresTasks(ctr.ClientCapabilities()) {
+		if isCall && method == "tools/call" && takesTasks(ctr) {
 			slot = &taskSlot{}
 			ctx = context.WithValue(ctx, taskSlotKey{}, slot)
 			ctx = agenttool.ContextWithTasks(ctx, serverTasks{ts})
@@ -498,8 +513,7 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 			return res, err
 		}
 		switch r := res.(type) {
-		case *sdk.InitializeResult:
-			advertiseTasks(r.Capabilities)
+		// Not the result of initialize, which is of an older protocol.
 		case *sdk.DiscoverResult:
 			advertiseTasks(r.Capabilities)
 		case *sdk.CallToolResult:
@@ -723,15 +737,10 @@ func unknownTask(id string) error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("Failed to retrieve task: Task not found: %q", id)}
 }
 
-// requestCaps reads the capabilities of a tasks request: its own, from
-// 2026-07-28, else its session's.
-func requestCaps(meta sdk.Meta, session *sdk.ServerSession) *sdk.ClientCapabilities {
-	req := &sdk.ServerRequest[*taskParams]{Session: session, Params: &taskParams{ParamsBase: sdk.ParamsBase{Meta: meta}}}
-	return req.ClientCapabilities()
-}
-
 func (ts *TaskServer) lookup(method string, meta sdk.Meta, session *sdk.ServerSession, id string) (agenttool.Task, error) {
-	if !declaresTasks(requestCaps(meta, session)) {
+	// A custom method's handler is given its params and session alone.
+	req := &sdk.ServerRequest[*taskParams]{Session: session, Params: &taskParams{ParamsBase: sdk.ParamsBase{Meta: meta}}}
+	if !takesTasks(req) {
 		return nil, missingTasksCapability(method)
 	}
 	t, ok := ts.served(id)

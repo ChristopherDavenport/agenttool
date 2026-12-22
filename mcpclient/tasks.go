@@ -81,12 +81,14 @@ const (
 // Mcp-Protocol-Version and gets none of the messages the server sends on
 // its own, such as that its tools changed.
 //
-// A call is declared to take tasks only when the harness put an
-// [agenttool.Tasks] on its context; otherwise the extension is left out
-// of the request's capabilities, so a server on protocol 2026-07-28
-// answers it in full. A server on an older protocol reads the session's
-// capabilities instead, and a task it hands to a caller without one is
-// waited for inside the call.
+// Tasks are used on protocol 2026-07-28 and later, which the extension is
+// defined for. A call declares them only when the harness put an
+// [agenttool.Tasks] on its context; otherwise the extension is left out of
+// the request's capabilities, and the server answers it in full. The
+// extension is never offered at initialize, so over an older protocol
+// every call is answered when its work ends, and [Remote.ResumeTask] finds
+// no task. A server that answers with a task a request which did not
+// declare them fails that request.
 //
 // Over Streamable HTTP the extension asks for an Mcp-Name header naming
 // the task on tasks/get, tasks/update and tasks/cancel; give the HTTP
@@ -183,8 +185,11 @@ func (e *TaskError) Error() string {
 
 // The rewriting that lets the SDK carry a task reply: a tools/call reply
 // with resultType "task" reaches the SDK as a complete, empty
-// CallToolResult carrying the reply under [TaskMetaKey], and a call marked
-// as taking no tasks goes without the extension in its capabilities.
+// CallToolResult carrying the reply under [TaskMetaKey]. The extension is
+// defined for protocol revision 2026-07-28 and later, and is used by the
+// version of each request: it is left out of initialize, which asks for an
+// older one, and out of a call marked as taking no tasks, and a task that
+// answers a request which did not declare it is an error.
 
 // taskReplies is t with that rewriting. A [sdk.StreamableClientTransport]
 // is copied and rewritten in its HTTP client (tasks_http.go), so that its
@@ -234,103 +239,127 @@ func (c *tasksConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 // cancelledMethod is the notification a call given up on is followed by.
 const cancelledMethod = "notifications/cancelled"
 
+// tasksProtocol is the first protocol revision the extension is defined
+// for.
+const tasksProtocol = "2026-07-28"
+
 // taskCalls is the rewriting of one connection's messages, with the
-// tools/calls still waiting for their reply: only their replies are
-// rewritten. A call leaves it when its reply comes, when it is cancelled,
-// or when it could not be sent or answered.
+// tools/calls that declared tasks and have had no reply: only theirs may be
+// a task. A call leaves it when its reply comes, when it is cancelled, or
+// when it could not be sent or answered. Protocol revisions with tasks
+// resume no stream, so a reply comes on the stream of its request.
 type taskCalls struct {
 	mu sync.Mutex
 	// calls is the raw JSON-RPC id of each.
 	calls map[any]bool
-	// resume is, over Streamable HTTP, the call a stream that ended without
-	// its reply answers, by the last event id of that stream, which the
-	// request resuming it names.
-	resume map[string]any
 }
 
-func newTaskCalls() *taskCalls {
-	return &taskCalls{calls: map[any]bool{}, resume: map[string]any{}}
-}
+func newTaskCalls() *taskCalls { return &taskCalls{calls: map[any]bool{}} }
 
-// outbound is m as it is to be sent, which is m itself unless it is a
-// marked tools/call, and the id of the tools/call it records, else nil.
+// outbound is m as it is to be sent, which is m itself when nothing
+// changes, and the id of the tools/call it records, else nil.
 func (c *taskCalls) outbound(m jsonrpc.Message) (jsonrpc.Message, any) {
 	r, ok := m.(*jsonrpc.Request)
 	if !ok {
 		return m, nil
 	}
-	switch {
-	case r.Method == "tools/call" && r.ID.IsValid():
-		id := r.ID.Raw()
-		c.mu.Lock()
-		c.calls[id] = true
-		c.mu.Unlock()
-		if p, changed := stripNoTasks(r.Params); changed {
-			cp := *r
-			cp.Params = p
-			return &cp, id
+	params, changed := r.Params, false
+	var id any
+	switch r.Method {
+	case "initialize":
+		params, changed = initializeParams(r.Params)
+	case "tools/call":
+		var declares bool
+		params, changed, declares = callParams(r.Params)
+		if declares && r.ID.IsValid() {
+			id = r.ID.Raw()
+			c.mu.Lock()
+			c.calls[id] = true
+			c.mu.Unlock()
 		}
-		return m, id
-	case r.Method == cancelledMethod && !r.ID.IsValid():
+	case cancelledMethod:
 		var p struct {
 			RequestID any `json:"requestId"`
 		}
 		if json.Unmarshal(r.Params, &p) == nil {
-			if id, err := jsonrpc.MakeID(p.RequestID); err == nil {
-				c.forget(id.Raw())
+			if cancelled, err := jsonrpc.MakeID(p.RequestID); err == nil {
+				c.forget(cancelled.Raw())
 			}
 		}
 	}
-	return m, nil
+	if !changed {
+		return m, id
+	}
+	cp := *r
+	cp.Params = params
+	return &cp, id
 }
 
-// forget drops the call with id, which will not be answered.
-func (c *taskCalls) forget(id any) {
+// forget drops the call with id, and reports whether it was recorded.
+func (c *taskCalls) forget(id any) bool {
 	if id == nil {
-		return
+		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	had := c.calls[id]
 	delete(c.calls, id)
-	for last, call := range c.resume {
-		if call == id {
-			delete(c.resume, last)
-		}
+	return had
+}
+
+// withoutTasks is the client capabilities caps without the extension, and
+// false when they do not offer it.
+func withoutTasks(caps json.RawMessage) (json.RawMessage, bool) {
+	var c, exts map[string]json.RawMessage
+	if json.Unmarshal(caps, &c) != nil || json.Unmarshal(c["extensions"], &exts) != nil {
+		return caps, false
 	}
+	if _, ok := exts[TasksExtension]; !ok {
+		return caps, false
+	}
+	delete(exts, TasksExtension)
+	c["extensions"], _ = json.Marshal(exts)
+	out, _ := json.Marshal(c)
+	return out, true
 }
 
-// waiting reports whether the call with id has had no reply.
-func (c *taskCalls) waiting(id any) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.calls[id]
-}
-
-// stripNoTasks removes the no-tasks mark from a tools/call's params and,
-// when it was there, the extension from the per-request capabilities.
-func stripNoTasks(params json.RawMessage) (json.RawMessage, bool) {
+// initializeParams is the params of an initialize without the extension,
+// and whether that changed them.
+func initializeParams(params json.RawMessage) (json.RawMessage, bool) {
 	var p map[string]json.RawMessage
 	if json.Unmarshal(params, &p) != nil {
 		return params, false
 	}
-	var meta map[string]json.RawMessage
-	if json.Unmarshal(p["_meta"], &meta) != nil {
+	caps, offered := withoutTasks(p["capabilities"])
+	if !offered {
 		return params, false
 	}
-	if _, ok := meta[noTasksMetaKey]; !ok {
+	p["capabilities"] = caps
+	out, err := json.Marshal(p)
+	if err != nil {
 		return params, false
+	}
+	return out, true
+}
+
+// callParams is the params of a tools/call as they are sent, without the
+// no-tasks mark and, when it was there, the extension in the per-request
+// capabilities; whether that changed them; and whether they declare tasks,
+// offering the extension on a request of a revision that has it.
+func callParams(params json.RawMessage) (out json.RawMessage, changed, declares bool) {
+	var p, meta map[string]json.RawMessage
+	if json.Unmarshal(params, &p) != nil || json.Unmarshal(p["_meta"], &meta) != nil {
+		return params, false, false
+	}
+	caps, offered := withoutTasks(meta[sdk.MetaKeyClientCapabilities])
+	if _, marked := meta[noTasksMetaKey]; !marked {
+		var version string
+		_ = json.Unmarshal(meta[sdk.MetaKeyProtocolVersion], &version)
+		return params, false, offered && version >= tasksProtocol
 	}
 	delete(meta, noTasksMetaKey)
-	if raw, ok := meta[sdk.MetaKeyClientCapabilities]; ok {
-		var caps map[string]json.RawMessage
-		if json.Unmarshal(raw, &caps) == nil {
-			var exts map[string]json.RawMessage
-			if json.Unmarshal(caps["extensions"], &exts) == nil {
-				delete(exts, TasksExtension)
-				caps["extensions"], _ = json.Marshal(exts)
-				meta[sdk.MetaKeyClientCapabilities], _ = json.Marshal(caps)
-			}
-		}
+	if offered {
+		meta[sdk.MetaKeyClientCapabilities] = caps
 	}
 	if len(meta) == 0 {
 		delete(p, "_meta")
@@ -339,22 +368,22 @@ func stripNoTasks(params json.RawMessage) (json.RawMessage, bool) {
 	}
 	out, err := json.Marshal(p)
 	if err != nil {
-		return params, false
+		return params, false, false
 	}
-	return out, true
+	return out, true, false
 }
 
-// inbound is m as the SDK is to read it, which is m itself unless it
-// answers a recorded call with a task.
+// inbound is m as the SDK is to read it. A reply with resultType "task" to
+// a call that declared tasks is rewritten to carry the task; to any other
+// request it is an invalid response, and reads as an error, since the SDK
+// would read it as an empty success.
 func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 	r, ok := m.(*jsonrpc.Response)
 	if !ok {
 		return m, nil
 	}
-	id := r.ID.Raw()
-	isCall := c.waiting(id)
-	c.forget(id)
-	if !isCall || r.Error != nil {
+	declared := c.forget(r.ID.Raw())
+	if r.Error != nil {
 		return m, nil
 	}
 	var head struct {
@@ -363,6 +392,14 @@ func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 	}
 	if json.Unmarshal(r.Result, &head) != nil || head.ResultType != "task" {
 		return m, nil
+	}
+	out := *r
+	if !declared {
+		out.Result, out.Error = nil, &jsonrpc.Error{
+			Code:    jsonrpc.CodeInternalError,
+			Message: "invalid response: the server answered with a task a request that did not declare " + TasksExtension,
+		}
+		return &out, nil
 	}
 	meta := head.Meta
 	if meta == nil {
@@ -373,7 +410,6 @@ func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := *r
 	out.Result = body
 	return &out, nil
 }
@@ -416,44 +452,10 @@ func (s *Remote) markNoTasks(ctx context.Context, params *sdk.CallToolParams) {
 	params.Meta[noTasksMetaKey] = true
 }
 
-// taskCallResult is the result of a call the server answered with a
-// task: with a [agenttool.Tasks] on ctx, the immediate response and the
-// handle; without one, the task's own end, waited for here.
-func (s *Remote) taskCallResult(ctx context.Context, res *sdk.CallToolResult, wt wireTask, imm string) (agenttool.Result, error) {
-	t := s.newRemoteTask(wt, res.Meta)
-	if _, ok := agenttool.TasksFrom(ctx); !ok {
-		select {
-		case <-t.Done():
-		case <-ctx.Done():
-			_ = t.Cancel(context.WithoutCancel(ctx))
-			return agenttool.Result{}, ctx.Err()
-		}
-		st, err := t.State(ctx)
-		if err != nil {
-			return agenttool.Result{}, err
-		}
-		switch st.Status {
-		case agenttool.TaskCompleted:
-			if st.Err != nil {
-				// The tool's error: the result and error a call that ran in
-				// place returns for an isError result, its record kept as
-				// Details and the error's text as the error.
-				var details any
-				if st.Result != nil {
-					details = st.Result.Details
-				}
-				return agenttool.Result{Details: details, IsError: true}, st.Err
-			}
-			if st.Result == nil {
-				return agenttool.Result{}, nil
-			}
-			return *st.Result, nil
-		case agenttool.TaskCancelled:
-			return agenttool.Result{}, fmt.Errorf("mcp: task %s was cancelled", wt.TaskID)
-		default:
-			return agenttool.Result{}, st.Err
-		}
-	}
+// taskCallResult is the result of a call the server answered with a task,
+// which only a call whose caller takes tasks is: the immediate response and
+// the handle.
+func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string) agenttool.Result {
 	text := imm
 	if text == "" {
 		text = "started task " + wt.TaskID
@@ -463,32 +465,38 @@ func (s *Remote) taskCallResult(ctx context.Context, res *sdk.CallToolResult, wt
 	}
 	out := agenttool.Text(text)
 	out.Details = res
-	out.Task = t
-	return out, nil
+	out.Task = s.newRemoteTask(wt, res.Meta)
+	return out
 }
 
 // ResumeTask returns a handle on the server's task id, which a call of
 // this remote handed back before, read again with tasks/get. A task the
-// server no longer has is [agenttool.ErrTaskLost].
+// server no longer has is [agenttool.ErrTaskLost], and so is any on a
+// session of a protocol before 2026-07-28, which has no tasks.
 func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, error) {
 	if !s.opts.tasks {
 		return nil, agenttool.ErrTaskLost
 	}
 	wt, meta, err := s.getTask(ctx, id)
 	if err != nil {
-		var we *jsonrpc.Error
-		if errors.As(err, &we) && we.Code == tasksCodeLost {
-			return nil, fmt.Errorf("%w: %s", agenttool.ErrTaskLost, we.Message)
-		}
 		return nil, err
 	}
 	return s.newRemoteTask(wt, meta), nil
 }
 
-// getTask reads the task, with the _meta of its result.
+// getTask reads the task, with the _meta of its result. An error that says
+// the task is not to be had wraps [agenttool.ErrTaskLost].
 func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, error) {
-	res, err := sdk.CallCustomMethod[*taskParams, *taskResult](withTaskName(ctx, id), s.Session(), TasksGetMethod, &taskParams{TaskID: id})
+	session := s.Session()
+	if init := session.InitializeResult(); init == nil || init.ProtocolVersion < tasksProtocol {
+		return wireTask{}, nil, fmt.Errorf("%w: %s: the server's protocol is before %s, which has no tasks", agenttool.ErrTaskLost, id, tasksProtocol)
+	}
+	res, err := sdk.CallCustomMethod[*taskParams, *taskResult](withTaskName(ctx, id), session, TasksGetMethod, &taskParams{TaskID: id})
 	if err != nil {
+		var we *jsonrpc.Error
+		if errors.As(err, &we) && we.Code == tasksCodeLost {
+			err = fmt.Errorf("%w: %s", agenttool.ErrTaskLost, we.Message)
+		}
 		return wireTask{}, nil, err
 	}
 	return res.wireTask, res.Meta, nil
@@ -717,15 +725,14 @@ func (t *remoteTask) poll(ctx context.Context) {
 }
 
 // fetch reads the task once and reports whether it has ended. An error
-// other than the server not knowing the task is taken as passing, and
-// the task polled again.
+// other than the task being lost is taken as passing, and the task polled
+// again.
 func (t *remoteTask) fetch(ctx context.Context) bool {
 	epoch := t.currentEpoch()
 	wt, _, err := t.s.getTask(ctx, t.id)
 	if err != nil {
-		var we *jsonrpc.Error
-		if errors.As(err, &we) && we.Code == tasksCodeLost {
-			t.end(fmt.Errorf("%w: %s", agenttool.ErrTaskLost, we.Message))
+		if errors.Is(err, agenttool.ErrTaskLost) {
+			t.end(err)
 			return true
 		}
 		return t.isEnded()
@@ -764,9 +771,8 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 	t.mu.Unlock()
 	wt, _, err := t.s.getTask(ctx, t.id)
 	if err != nil {
-		var we *jsonrpc.Error
-		if errors.As(err, &we) && we.Code == tasksCodeLost {
-			t.end(fmt.Errorf("%w: %s", agenttool.ErrTaskLost, we.Message))
+		if errors.Is(err, agenttool.ErrTaskLost) {
+			t.end(err)
 			return t.snapshot(), nil
 		}
 		return agenttool.TaskState{}, err
