@@ -54,12 +54,11 @@ func elicitation(session *sdk.ServerSession) (*sdk.ElicitationCapabilities, bool
 	return params.Capabilities.Elicitation, true
 }
 
-// roundTrips reports whether the client takes questions as a call's
-// result, which is how a server must ask from 2026-07-28.
-func roundTrips(session *sdk.ServerSession) bool {
-	params := session.InitializeParams()
-	return params != nil && params.ProtocolVersion >= roundTripVersion
-}
+// roundTrips reports whether a request whose _meta is meta takes questions
+// as its result, which is how a server must ask from 2026-07-28. It goes
+// by the version the request names: the session's is what the client asked
+// for at initialize, not what was agreed.
+func roundTrips(meta sdk.Meta) bool { return requestVersion(meta) >= roundTripVersion }
 
 // question is an elicitation as MCP carries it, with its form schema
 // resolved so the answer can be checked against it.

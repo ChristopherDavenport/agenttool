@@ -6,6 +6,7 @@ package mcpclient
 // task, as agenttool's RFC 0002 defines it.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,10 +51,10 @@ const ImmediateResponseMetaKey = "io.modelcontextprotocol/model-immediate-respon
 const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
 
 // TaskMetaKey is the _meta key under which the rewritten reply to a
-// tools/call carries the CreateTaskResult the server sent, as it came.
-// It never crosses the wire: the client's transport puts it there,
-// because the SDK knows no resultType "task" and decodes such a reply
-// as an empty success.
+// tools/call carries the CreateTaskResult the server sent, but for its
+// _meta, which is the reply's own. It never crosses the wire: the client's
+// transport puts it there, because the SDK knows no resultType "task" and
+// decodes such a reply as an empty success, and drops one a server sends.
 const TaskMetaKey = "io.github.christopherdavenport.agenttool/task"
 
 // noTasksMetaKey marks a tools/call made for a caller that takes no
@@ -80,6 +81,9 @@ const (
 // wrapped so, against a server older than 2026-07-28 it sends no
 // Mcp-Protocol-Version and gets none of the messages the server sends on
 // its own, such as that its tools changed.
+//
+// A task reply is a little longer rewritten than the server sent it, so
+// one just under a small MaxEventSize is refused.
 //
 // Tasks are used on protocol 2026-07-28 and later, which the extension is
 // defined for. A call declares them only when the harness put an
@@ -247,7 +251,8 @@ const tasksProtocol = "2026-07-28"
 // tools/calls that declared tasks and have had no reply: only theirs may be
 // a task. A call leaves it when its reply comes, when it is cancelled, or
 // when it could not be sent or answered. Protocol revisions with tasks
-// resume no stream, so a reply comes on the stream of its request.
+// resume no stream, so the reply to such a call comes on the stream of its
+// request.
 type taskCalls struct {
 	mu sync.Mutex
 	// calls is the raw JSON-RPC id of each.
@@ -376,7 +381,8 @@ func callParams(params json.RawMessage) (out json.RawMessage, changed, declares 
 // inbound is m as the SDK is to read it. A reply with resultType "task" to
 // a call that declared tasks is rewritten to carry the task; to any other
 // request it is an invalid response, and reads as an error, since the SDK
-// would read it as an empty success.
+// would read it as an empty success. Any other reply loses a [TaskMetaKey]
+// of the server's own, which only the rewriting may put there.
 func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 	r, ok := m.(*jsonrpc.Response)
 	if !ok {
@@ -387,11 +393,10 @@ func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 		return m, nil
 	}
 	var head struct {
-		ResultType string                     `json:"resultType"`
-		Meta       map[string]json.RawMessage `json:"_meta"`
+		ResultType string `json:"resultType"`
 	}
 	if json.Unmarshal(r.Result, &head) != nil || head.ResultType != "task" {
-		return m, nil
+		return unclaimed(r)
 	}
 	out := *r
 	if !declared {
@@ -401,16 +406,69 @@ func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 		}
 		return &out, nil
 	}
-	meta := head.Meta
-	if meta == nil {
-		meta = map[string]json.RawMessage{}
+	// The reply's _meta is the result's own from here, and the task goes
+	// under it without a second copy.
+	result, meta, err := splitMeta(r.Result)
+	if err != nil {
+		// A _meta that is no object: the SDK refuses it, and the call.
+		return m, nil
 	}
-	meta[TaskMetaKey] = append(json.RawMessage(nil), r.Result...)
-	body, err := json.Marshal(map[string]any{"resultType": "complete", "content": []any{}, "_meta": meta})
+	task, err := json.Marshal(result)
 	if err != nil {
 		return nil, err
 	}
-	out.Result = body
+	meta[TaskMetaKey] = task
+	out.Result, err = json.Marshal(map[string]any{"resultType": "complete", "content": []any{}, "_meta": meta})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// splitMeta is the result without its _meta, and the _meta, never nil.
+func splitMeta(data json.RawMessage) (result, meta map[string]json.RawMessage, err error) {
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, nil, err
+	}
+	if m, ok := result["_meta"]; ok {
+		if err := json.Unmarshal(m, &meta); err != nil {
+			return nil, nil, err
+		}
+		delete(result, "_meta")
+	}
+	if meta == nil {
+		meta = map[string]json.RawMessage{}
+	}
+	return result, meta, nil
+}
+
+// unclaimed is r without a [TaskMetaKey] in its result's _meta.
+func unclaimed(r *jsonrpc.Response) (jsonrpc.Message, error) {
+	// With no escape in it, a result without the key's bytes has no such
+	// key.
+	if bytes.IndexByte(r.Result, '\\') < 0 && !bytes.Contains(r.Result, []byte(TaskMetaKey)) {
+		return r, nil
+	}
+	// The SDK's decoding says what it would find.
+	var seen sdk.CallToolResult
+	if json.Unmarshal(r.Result, &seen) != nil {
+		return r, nil
+	}
+	if _, claimed := seen.Meta[TaskMetaKey]; !claimed {
+		return r, nil
+	}
+	result, meta, err := splitMeta(r.Result)
+	if err != nil {
+		return nil, err
+	}
+	delete(meta, TaskMetaKey)
+	if result["_meta"], err = json.Marshal(meta); err != nil {
+		return nil, err
+	}
+	out := *r
+	if out.Result, err = json.Marshal(result); err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
@@ -473,23 +531,41 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 // this remote handed back before, read again with tasks/get. A task the
 // server no longer has is [agenttool.ErrTaskLost], and so is any on a
 // session of a protocol before 2026-07-28, which has no tasks.
+//
+// A handle already held is not lost by a restart onto such a session, which
+// may be for a while, as after a failed server/discover: it is unread, as
+// from a server out of reach, and followed again if a later restart has
+// tasks. It is polled until then, with no limit of its own, and ends
+// detached when the remote closes.
 func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, error) {
 	if !s.opts.tasks {
 		return nil, agenttool.ErrTaskLost
 	}
 	wt, meta, err := s.getTask(ctx, id)
+	if errors.Is(err, errNoTasksProtocol) {
+		err = fmt.Errorf("%w: %w", agenttool.ErrTaskLost, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return s.newRemoteTask(wt, meta), nil
 }
 
-// getTask reads the task, with the _meta of its result. An error that says
-// the task is not to be had wraps [agenttool.ErrTaskLost].
+// tasksSession reports whether session is of a revision that has tasks.
+func tasksSession(session *sdk.ClientSession) bool {
+	init := session.InitializeResult()
+	return init != nil && init.ProtocolVersion >= tasksProtocol
+}
+
+// errNoTasksProtocol is that of reading a task over a session without them.
+var errNoTasksProtocol = errors.New("the server's protocol is before " + tasksProtocol + ", which has no tasks")
+
+// getTask reads the task, with the _meta of its result. A task the server
+// says it does not have is [agenttool.ErrTaskLost].
 func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, error) {
 	session := s.Session()
-	if init := session.InitializeResult(); init == nil || init.ProtocolVersion < tasksProtocol {
-		return wireTask{}, nil, fmt.Errorf("%w: %s: the server's protocol is before %s, which has no tasks", agenttool.ErrTaskLost, id, tasksProtocol)
+	if !tasksSession(session) {
+		return wireTask{}, nil, fmt.Errorf("mcp: task %s: %w", id, errNoTasksProtocol)
 	}
 	res, err := sdk.CallCustomMethod[*taskParams, *taskResult](withTaskName(ctx, id), session, TasksGetMethod, &taskParams{TaskID: id})
 	if err != nil {

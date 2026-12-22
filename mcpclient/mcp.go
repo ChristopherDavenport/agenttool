@@ -1329,7 +1329,10 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		// input, not an outcome: read as one, it is an empty success.
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: the server needs input the client did not give; multi round-trip handling is off", remote)
 	}
-	if wt, imm, ok := callTaskOf(res); ok && s.opts.tasks {
+	// A task comes only of a call that declared tasks, whatever a result
+	// says.
+	_, takes := agenttool.TasksFrom(ctx)
+	if wt, imm, ok := callTaskOf(res); ok && s.opts.tasks && takes && tasksSession(l.session) {
 		return headed(s.taskCallResult(res, wt, imm), strings.Join(said, "\n")), nil
 	}
 	if s.seen.Load() == before && !plan.readOnly {

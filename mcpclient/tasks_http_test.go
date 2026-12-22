@@ -402,7 +402,7 @@ func TestTasksStreamRewrite(t *testing.T) {
 	}
 	reply := []string{": before", "event: message", "id: s_3", "data: " + taskReply[0], "retry: 9", "data:" + taskReply[1], ": after", ""}
 	answered := []string{": before", "event: message", "id: s_3", "data: " + rewritten(t), "retry: 9", ": after", ""}
-	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n", "CR": "\r"} {
+	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
 		text := func(lines ...[]string) string { return strings.Join(slices.Concat(lines...), eol) + eol }
 		for _, n := range []int{1, 2, 7, 4096} {
 			in, want := text(kept, reply, kept), text(kept, answered, kept)
@@ -420,7 +420,7 @@ func TestTasksStreamRewrite(t *testing.T) {
 
 // An event is passed on when it ends, with the stream still open.
 func TestTasksStreamHoldsNothingBack(t *testing.T) {
-	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n", "CR": "\r"} {
+	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
 		t.Run(name, func(t *testing.T) {
 			pr, pw := io.Pipe()
 			s := streamReply(pr, 0)

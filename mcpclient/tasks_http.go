@@ -5,7 +5,6 @@ package mcpclient
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"mime"
 	"net/http"
@@ -44,7 +43,7 @@ func (rt *tasksRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if next == nil {
 		next = http.DefaultTransport
 	}
-	req, call, err := rt.request(req)
+	req, isCall, call, err := rt.request(req)
 	if err != nil {
 		return nil, err
 	}
@@ -52,6 +51,13 @@ func (rt *tasksRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 {
 		rt.calls.forget(call)
 		return res, err
+	}
+	// Only the reply to a tools/call is read, and a resumed stream, which
+	// an older server may send that reply on: every other reply and the
+	// standalone stream go on untouched.
+	resumed := req.Method == http.MethodGet && req.Header.Get("Last-Event-ID") != ""
+	if !isCall && !resumed {
+		return res, nil
 	}
 	switch mediaType(res.Header) {
 	case "application/json":
@@ -67,15 +73,16 @@ func (rt *tasksRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return res, nil
 }
 
-// request is req as it is to be sent, and the id of the tools/call it
-// records, else nil. Only the POST of an initialize offering tasks, or of
-// a marked tools/call, is changed, in a clone. What it loses is the mark
-// and the extension; the method, the name, the arguments and the protocol
-// version, which the Mcp- headers repeat, stay as they were. A body that
-// is not one message, such as a batch, is sent as it is.
-func (rt *tasksRoundTripper) request(req *http.Request) (*http.Request, any, error) {
+// request is req as it is to be sent, whether it carries a tools/call, and
+// the id of one it records, else nil. Only the POST of an initialize
+// offering tasks, or of a marked tools/call, is changed, in a clone. What
+// it loses is the mark and the extension; the method, the name, the
+// arguments and the protocol version, which the Mcp- headers repeat, stay
+// as they were. A body that is not one message, such as a batch, is sent
+// as it is.
+func (rt *tasksRoundTripper) request(req *http.Request) (*http.Request, bool, any, error) {
 	if req.Method != http.MethodPost || req.Body == nil || mediaType(req.Header) != "application/json" {
-		return req, nil, nil
+		return req, false, nil, nil
 	}
 	// GetBody gives a copy to read, which leaves req as it was.
 	body := req.Body
@@ -83,7 +90,7 @@ func (rt *tasksRoundTripper) request(req *http.Request) (*http.Request, any, err
 		var err error
 		if body, err = req.GetBody(); err != nil {
 			_ = req.Body.Close()
-			return nil, nil, err
+			return nil, false, nil, err
 		}
 	}
 	data, err := io.ReadAll(body)
@@ -92,12 +99,15 @@ func (rt *tasksRoundTripper) request(req *http.Request) (*http.Request, any, err
 		if req.GetBody != nil {
 			_ = req.Body.Close()
 		}
-		return nil, nil, err
+		return nil, false, nil, err
 	}
 	// Without GetBody the body is now read, and has to be given again.
 	replace := req.GetBody == nil
+	var isCall bool
 	var call any
 	if m, err := jsonrpc.DecodeMessage(data); err == nil {
+		r, ok := m.(*jsonrpc.Request)
+		isCall = ok && r.Method == "tools/call" && r.ID.IsValid()
 		out, id := rt.calls.outbound(m)
 		call = id
 		if out != m {
@@ -111,13 +121,13 @@ func (rt *tasksRoundTripper) request(req *http.Request) (*http.Request, any, err
 		}
 	}
 	if !replace {
-		return req, call, nil
+		return req, isCall, call, nil
 	}
 	req = req.Clone(req.Context())
 	req.ContentLength = int64(len(data))
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }
 	req.Body, _ = req.GetBody()
-	return req, call, nil
+	return req, isCall, call, nil
 }
 
 func mediaType(h http.Header) string {
@@ -184,17 +194,16 @@ func (j *jsonReply) Close() error {
 // sseReply is a reply body of server-sent events, passed on an event at a
 // time as each is complete, with the message of one that answers a call
 // with a task rewritten. Every other byte is passed on as it came. It
-// reads lines and fields as the SDK does, and ends a line at CR as well.
+// reads lines and fields as the SDK does.
 type sseReply struct {
 	inner io.ReadCloser
 	rt    *tasksRoundTripper
-	call  any // the tools/call the stream answers, else nil
+	call  any // the call of the request, when it declared tasks, else nil
 
 	chunk []byte
 	event []byte // the event read so far
 	out   []byte // what Read is to give
-	line  int    // the length so far of the line being read
-	cr    bool   // the last byte ended a line with CR
+	text  bool   // the line being read is more than its ending
 	over  bool   // the event passed the bound, and goes on as it comes
 	ended bool
 	err   error
@@ -225,31 +234,20 @@ func (s *sseReply) Close() error {
 	return s.inner.Close()
 }
 
-// take adds what was read to the event, and passes on each it completes.
+// take adds what was read to the event, and passes on each it completes. A
+// line ends at LF, and one of nothing but CR before it ends the event.
 func (s *sseReply) take(b []byte) {
 	for len(b) > 0 {
-		if s.cr && b[0] == '\n' { // the rest of a CR LF
-			s.cr = false
-			if len(s.event) == 0 {
-				s.out = append(s.out, '\n')
-			} else {
-				s.event = append(s.event, '\n')
-			}
-			b = b[1:]
-			continue
-		}
-		s.cr = false
-		seg, ends := b, false
-		i := bytes.IndexAny(b, "\r\n")
+		seg := b
+		i := bytes.IndexByte(b, '\n')
 		if i >= 0 {
-			seg, ends = b[:i+1], true
+			seg = b[:i+1]
 		}
 		b = b[len(seg):]
-		blank := ends && i == 0 && s.line == 0
-		if ends {
-			s.cr, s.line = seg[i] == '\r', 0
-		} else {
-			s.line += len(seg)
+		s.text = s.text || len(bytes.TrimRight(seg, "\r\n")) > 0
+		blank := i >= 0 && !s.text
+		if i >= 0 {
+			s.text = false
 		}
 		if s.over {
 			s.out = append(s.out, seg...)
@@ -269,21 +267,22 @@ func (s *sseReply) take(b []byte) {
 	}
 }
 
-// flush passes on the event, rewritten if it answers a call with a task.
+// flush passes on the event, rewritten if its message calls for it.
 func (s *sseReply) flush() {
 	event := s.event
 	s.event = nil
+	lines := bytes.SplitAfter(event, []byte("\n"))
+	// field is the name and value of a line, and ok false for a line that
+	// has none.
+	field := func(line []byte) (string, []byte, bool) {
+		name, value, ok := bytes.Cut(bytes.TrimRight(line, "\r\n"), []byte(":"))
+		return string(name), value, ok
+	}
 	var name string
 	var data []byte
 	hasData := false
-	for rest := event; len(rest) > 0; {
-		var line []byte
-		line, _, rest = cutLine(rest)
-		field, value, ok := bytes.Cut(line, []byte(":"))
-		if !ok {
-			continue
-		}
-		switch string(field) {
+	for _, line := range lines {
+		switch f, value, _ := field(line); f {
 		case "event":
 			name = string(bytes.TrimSpace(value))
 		case "data":
@@ -295,11 +294,10 @@ func (s *sseReply) flush() {
 		}
 	}
 	// The SDK takes a message from these events only.
-	if len(data) == 0 || (name != "" && name != "message") || !json.Valid(data) {
-		s.out = append(s.out, event...)
-		return
+	msg, changed := data, false
+	if name == "" || name == "message" {
+		msg, changed = s.rt.rewrite(data)
 	}
-	msg, changed := s.rt.rewrite(data)
 	if !changed {
 		s.out = append(s.out, event...)
 		return
@@ -307,30 +305,14 @@ func (s *sseReply) flush() {
 	// The message goes as one data line where the first was, ended as that
 	// one was; the other lines stay.
 	written := false
-	for rest := event; len(rest) > 0; {
-		var line, full []byte
-		line, full, rest = cutLine(rest)
-		if field, _, ok := bytes.Cut(line, []byte(":")); !ok || string(field) != "data" {
-			s.out = append(s.out, full...)
+	for _, line := range lines {
+		if f, _, ok := field(line); !ok || f != "data" {
+			s.out = append(s.out, line...)
 		} else if !written {
-			s.out = append(append(append(s.out, "data: "...), msg...), full[len(line):]...)
+			s.out = append(append(append(s.out, "data: "...), msg...), line[len(bytes.TrimRight(line, "\r\n")):]...)
 			written = true
 		}
 	}
-}
-
-// cutLine splits the first line off b: the line, the line with its ending,
-// and what follows.
-func cutLine(b []byte) (line, full, rest []byte) {
-	i := bytes.IndexAny(b, "\r\n")
-	if i < 0 {
-		return b, b, nil
-	}
-	end := i + 1
-	if b[i] == '\r' && end < len(b) && b[end] == '\n' {
-		end++
-	}
-	return b[:i], b[:end], b[end:]
 }
 
 // end is the stream's: what is left of an event goes on, and a call with

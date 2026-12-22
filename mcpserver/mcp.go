@@ -438,7 +438,7 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 		var r *run
 		reqCtx := ctx
 		if caps, ok := elicitation(req.Session); ok {
-			if roundTrips(req.Session) {
+			if roundTrips(req.Params.Meta) {
 				r = &run{session: sessionID(req.Session), caps: caps, asks: make(chan *ask), done: make(chan struct{}), over: make(chan struct{})}
 				ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
 				ctx = agenttool.ContextWithElicitor(ctx, r.elicit)

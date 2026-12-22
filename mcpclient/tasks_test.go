@@ -343,11 +343,16 @@ func TestTasksNoneOnAnOlderProtocol(t *testing.T) {
 			if _, err := agenttool.ResumeTaskOf(context.Background(), slowTool(t, r), agenttool.Background{ID: "t1"}); !errors.Is(err, agenttool.ErrTaskLost) {
 				t.Errorf("resumed: %v", err)
 			}
-			// A task held from a session that had them, as before a restart
-			// onto an older server, ends rather than being polled for ever.
+			// A task held from a session that had them is not lost by a
+			// restart onto one without: it is unread until the remote closes,
+			// which detaches it.
 			held := r.newRemoteTask(wireTask{TaskID: "t1", Status: "working", PollIntervalMs: 100}, nil)
-			if st := waitDone(t, held); !errors.Is(st.Err, agenttool.ErrTaskLost) {
-				t.Errorf("held: %+v", st)
+			if st, err := held.State(context.Background()); err == nil || errors.Is(err, agenttool.ErrTaskLost) {
+				t.Errorf("held: %+v %v", st, err)
+			}
+			_ = r.Close()
+			if st := waitDone(t, held); !errors.Is(st.Err, agenttool.ErrTaskDetached) || st.Status.Terminal() {
+				t.Errorf("closed: %+v", st)
 			}
 		})
 	}

@@ -344,18 +344,22 @@ func callResultOf(ctx context.Context, res agenttool.Result, err error) *sdk.Cal
 // for.
 const tasksProtocol = "2026-07-28"
 
-// takesTasks reports whether req is one tasks are used on: of a revision
-// that has them, with the extension among its client's capabilities.
-func takesTasks[P sdk.Params](req *sdk.ServerRequest[P]) bool {
-	if req.ProtocolVersion() < tasksProtocol {
-		return false
-	}
-	caps := req.ClientCapabilities()
-	if caps == nil {
-		return false
-	}
-	_, ok := caps.Extensions[TasksExtension]
-	return ok
+// takesTasks reports whether a request whose _meta is meta is one tasks
+// are used on: it names a revision that has them and declares the
+// extension. Both are read from the request alone. The session holds what
+// the client asked for at initialize, which is not what was agreed.
+func takesTasks(meta sdk.Meta) bool {
+	caps, _ := meta[sdk.MetaKeyClientCapabilities].(map[string]any)
+	exts, _ := caps["extensions"].(map[string]any)
+	_, declared := exts[TasksExtension]
+	return declared && requestVersion(meta) >= tasksProtocol
+}
+
+// requestVersion is the protocol revision a request names, "" before
+// 2026-07-28, from which each request names its own.
+func requestVersion(meta sdk.Meta) string {
+	v, _ := meta[sdk.MetaKeyProtocolVersion].(string)
+	return v
 }
 
 // serverTasks is the [agenttool.Tasks] a tool finds under a tools/call
@@ -503,7 +507,7 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 		}
 		ctr, isCall := req.(*sdk.CallToolRequest)
 		var slot *taskSlot
-		if isCall && method == "tools/call" && takesTasks(ctr) {
+		if isCall && method == "tools/call" && ctr.Params != nil && takesTasks(ctr.Params.Meta) {
 			slot = &taskSlot{}
 			ctx = context.WithValue(ctx, taskSlotKey{}, slot)
 			ctx = agenttool.ContextWithTasks(ctx, serverTasks{ts})
@@ -737,10 +741,8 @@ func unknownTask(id string) error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("Failed to retrieve task: Task not found: %q", id)}
 }
 
-func (ts *TaskServer) lookup(method string, meta sdk.Meta, session *sdk.ServerSession, id string) (agenttool.Task, error) {
-	// A custom method's handler is given its params and session alone.
-	req := &sdk.ServerRequest[*taskParams]{Session: session, Params: &taskParams{ParamsBase: sdk.ParamsBase{Meta: meta}}}
-	if !takesTasks(req) {
+func (ts *TaskServer) lookup(method string, meta sdk.Meta, id string) (agenttool.Task, error) {
+	if !takesTasks(meta) {
 		return nil, missingTasksCapability(method)
 	}
 	t, ok := ts.served(id)
@@ -750,8 +752,8 @@ func (ts *TaskServer) lookup(method string, meta sdk.Meta, session *sdk.ServerSe
 	return t, nil
 }
 
-func (ts *TaskServer) handleGet(ctx context.Context, session *sdk.ServerSession, p *taskParams) (*taskResult, error) {
-	t, err := ts.lookup(TasksGetMethod, p.Meta, session, p.TaskID)
+func (ts *TaskServer) handleGet(ctx context.Context, _ *sdk.ServerSession, p *taskParams) (*taskResult, error) {
+	t, err := ts.lookup(TasksGetMethod, p.Meta, p.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -762,8 +764,8 @@ func (ts *TaskServer) handleGet(ctx context.Context, session *sdk.ServerSession,
 	return &taskResult{ResultBase: sdk.ResultBase{Meta: ts.outputMeta(t)}, ResultType: "complete", wireTask: ts.wire(st, true)}, nil
 }
 
-func (ts *TaskServer) handleCancel(ctx context.Context, session *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {
-	t, err := ts.lookup(TasksCancelMethod, p.Meta, session, p.TaskID)
+func (ts *TaskServer) handleCancel(ctx context.Context, _ *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {
+	t, err := ts.lookup(TasksCancelMethod, p.Meta, p.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -777,8 +779,8 @@ func (ts *TaskServer) handleCancel(ctx context.Context, session *sdk.ServerSessi
 // a key not outstanding is ignored, as MCP says; one that does not fit
 // its question is the work's error, as it is for a question asked
 // directly.
-func (ts *TaskServer) handleUpdate(ctx context.Context, session *sdk.ServerSession, p *updateTaskParams) (*emptyTaskResult, error) {
-	t, err := ts.lookup(TasksUpdateMethod, p.Meta, session, p.TaskID)
+func (ts *TaskServer) handleUpdate(ctx context.Context, _ *sdk.ServerSession, p *updateTaskParams) (*emptyTaskResult, error) {
+	t, err := ts.lookup(TasksUpdateMethod, p.Meta, p.TaskID)
 	if err != nil {
 		return nil, err
 	}
