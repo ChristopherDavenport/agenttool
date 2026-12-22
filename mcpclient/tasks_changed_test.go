@@ -18,6 +18,10 @@ type scriptedTasks struct {
 	mu   sync.Mutex
 	task wireTask
 	gets int
+	// hold, when set, makes a tasks/get answer from the state it had when
+	// it came but only once hold is closed; held is told when one waits.
+	hold chan struct{}
+	held chan struct{}
 }
 
 func (s *scriptedTasks) set(status string, ask ...string) {
@@ -49,9 +53,15 @@ func newScriptedRemote(t *testing.T, st *scriptedTasks) *Remote {
 	srv := sdk.NewServer(&sdk.Implementation{Name: "scripted", Version: "0"}, &sdk.ServerOptions{Capabilities: caps})
 	if err := sdk.AddReceivingCustomMethod(srv, TasksGetMethod, func(_ context.Context, _ *sdk.ServerSession, p *taskParams) (*taskResult, error) {
 		st.mu.Lock()
-		defer st.mu.Unlock()
 		st.gets++
-		return &taskResult{ResultType: "complete", wireTask: st.task}, nil
+		snap := st.task
+		hold := st.hold
+		st.mu.Unlock()
+		if hold != nil {
+			st.held <- struct{}{}
+			<-hold
+		}
+		return &taskResult{ResultType: "complete", wireTask: snap}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,5 +138,52 @@ func TestARemoteTaskWakesAWatcherOnEachChange(t *testing.T) {
 	}
 	if got, _ := task.State(ctx); got.Status != agenttool.TaskCompleted || got.Result == nil {
 		t.Fatalf("end %+v", got)
+	}
+}
+
+// TestAnOlderReadDoesNotBringBackAnAnsweredQuestion: a tasks/get begun
+// before an Answer, whose reply comes after a newer read, is not taken.
+func TestAnOlderReadDoesNotBringBackAnAnsweredQuestion(t *testing.T) {
+	st := &scriptedTasks{task: wireTask{TaskID: "t1", Status: "working", PollIntervalMs: 60000, CreatedAt: testNow(), LastUpdatedAt: testNow()}}
+	st.set("input_required", "k1")
+	st.hold = make(chan struct{})
+	st.held = make(chan struct{}, 4)
+	r := newScriptedRemote(t, st)
+	task := r.newRemoteTask(st.task, nil)
+	ctx := context.Background()
+
+	// The seed is not fresh: this State's tasks/get is held on the server
+	// with the question still listed.
+	type res struct {
+		st  agenttool.TaskState
+		err error
+	}
+	old := make(chan res, 1)
+	go func() {
+		s, err := task.State(ctx)
+		old <- res{s, err}
+	}()
+	<-st.held
+
+	// The answer, and a newer read that lands with the question gone.
+	st.mu.Lock()
+	hold := st.hold
+	st.hold = nil
+	st.mu.Unlock()
+	if err := task.(agenttool.TaskAnswerer).Answer(ctx, "k1", agenttool.Answer{Action: agenttool.ActionAccept}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := task.State(ctx); len(got.Questions) != 0 {
+		t.Fatalf("newer read %+v", got)
+	}
+
+	// Now the old reply arrives, still listing the question.
+	close(hold)
+	r1 := <-old
+	if r1.err != nil || len(r1.st.Questions) != 0 {
+		t.Fatalf("the old read returned %+v %v", r1.st, r1.err)
+	}
+	if got, _ := task.State(ctx); got.Status != agenttool.TaskWorking || len(got.Questions) != 0 {
+		t.Fatalf("State after the old reply %+v", got)
 	}
 }

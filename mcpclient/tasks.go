@@ -547,9 +547,16 @@ func (t *remoteTask) set(wt wireTask, seed bool, epoch int) bool {
 	if seed && st.Status.Terminal() {
 		st.Status = agenttool.TaskWorking
 	}
+	if !seed && epoch < t.epoch && !st.Status.Terminal() {
+		// Begun before an answer or cancel: it may still list what that
+		// settled, so it replaces nothing. The watcher is woken to read
+		// again.
+		t.notifyLocked()
+		return false
+	}
 	changed := !sameState(t.last, st)
 	t.last = st
-	if !seed && epoch == t.epoch {
+	if !seed {
 		t.fresh = time.Now()
 	}
 	if st.Status.Terminal() {
@@ -665,6 +672,10 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 	t.set(wt, false, epoch)
 	if t.isEnded() {
 		return t.snapshot(), nil
+	}
+	if epoch < t.currentEpoch() {
+		// An answer came while this read was out: it is not the state.
+		return t.State(ctx)
 	}
 	return stateOf(wt), nil
 }
