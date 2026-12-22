@@ -5,6 +5,18 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: against a Streamable HTTP server older than 2026-07-28, an
+  mcpclient with `WithTasks` never got the messages the server sends on its
+  own, such as that a tool was added later, and sent no
+  Mcp-Protocol-Version; against a newer one its notice of a cancelled call
+  lacked that header and Mcp-Method. A `StreamableClientTransport` is now
+  rewritten in its HTTP client, not by wrapping its connection. One inside
+  a transport of the caller's own is still wrapped, with the old limit.
+  Over any transport, a cancelled call is no longer remembered for the
+  life of the connection.
+
 ## v0.0.44 - 2026-12-21
 
 - Added: mcpclient's `WithQuestionsAsResults`, with `RefuseQuestions`

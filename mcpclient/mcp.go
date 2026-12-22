@@ -691,7 +691,7 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 	}
 	s.tasksCtx, s.endTasks = context.WithCancel(context.Background())
 	if o.tasks {
-		t = &tasksTransport{inner: t}
+		t = taskReplies(t)
 	}
 
 	clientOpts := o.clientOpts

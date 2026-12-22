@@ -69,8 +69,17 @@ const (
 
 // WithTasks has [Connect] take MCP Tasks: the extension is offered in
 // the client's capabilities, tasks/get, tasks/update and tasks/cancel
-// are registered, and the transport is wrapped so a tools/call answered
+// are registered, and the messages are rewritten so a tools/call answered
 // with a task reaches the remote's tool as one.
+//
+// A [sdk.StreamableClientTransport] is used as a copy whose HTTP client
+// does the rewriting around the caller's round tripper; the caller's
+// transport and client are not changed. Any other transport has its
+// connection wrapped, and that includes a StreamableClientTransport
+// inside a transport of the caller's own, such as [sdk.LoggingTransport]:
+// wrapped so, against a server older than 2026-07-28 it sends no
+// Mcp-Protocol-Version and gets none of the messages the server sends on
+// its own, such as that its tools changed.
 //
 // A call is declared to take tasks only when the harness put an
 // [agenttool.Tasks] on its context; otherwise the extension is left out
@@ -172,12 +181,24 @@ func (e *TaskError) Error() string {
 	return fmt.Sprintf("mcp: task failed: %s (%d)", e.Message, e.Code)
 }
 
-// The transport that lets the SDK carry a task reply.
+// The rewriting that lets the SDK carry a task reply: a tools/call reply
+// with resultType "task" reaches the SDK as a complete, empty
+// CallToolResult carrying the reply under [TaskMetaKey], and a call marked
+// as taking no tasks goes without the extension in its capabilities.
 
-// tasksTransport wraps a transport so a tools/call reply with
-// resultType "task" reaches the SDK as a complete, empty CallToolResult
-// carrying the reply under [TaskMetaKey], and so a call marked as taking
-// no tasks goes without the extension in its capabilities.
+// taskReplies is t with that rewriting. A [sdk.StreamableClientTransport]
+// is copied and rewritten in its HTTP client (tasks_http.go), so that its
+// connection reaches the SDK as it is: the SDK tells the connection about
+// the session through an unexported method, which no wrapper can pass on.
+// Every other transport has its connection wrapped. Each result serves one
+// connection.
+func taskReplies(t sdk.Transport) sdk.Transport {
+	if st, ok := t.(*sdk.StreamableClientTransport); ok && st != nil {
+		return taskReplyHTTP(st)
+	}
+	return &tasksTransport{inner: t}
+}
+
 type tasksTransport struct{ inner sdk.Transport }
 
 func (tt *tasksTransport) Connect(ctx context.Context) (sdk.Connection, error) {
@@ -185,27 +206,104 @@ func (tt *tasksTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tasksConn{Connection: c, calls: map[any]bool{}}, nil
+	return &tasksConn{Connection: c, calls: newTaskCalls()}, nil
 }
 
 type tasksConn struct {
 	sdk.Connection
-	mu    sync.Mutex
-	calls map[any]bool
+	calls *taskCalls
 }
 
 func (c *tasksConn) Write(ctx context.Context, m jsonrpc.Message) error {
-	if r, ok := m.(*jsonrpc.Request); ok && r.Method == "tools/call" && r.ID.IsValid() {
+	m, call := c.calls.outbound(m)
+	err := c.Connection.Write(ctx, m)
+	if err != nil {
+		c.calls.forget(call)
+	}
+	return err
+}
+
+func (c *tasksConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	m, err := c.Connection.Read(ctx)
+	if err != nil {
+		return m, err
+	}
+	return c.calls.inbound(m)
+}
+
+// cancelledMethod is the notification a call given up on is followed by.
+const cancelledMethod = "notifications/cancelled"
+
+// taskCalls is the rewriting of one connection's messages, with the
+// tools/calls still waiting for their reply: only their replies are
+// rewritten. A call leaves it when its reply comes, when it is cancelled,
+// or when it could not be sent or answered.
+type taskCalls struct {
+	mu sync.Mutex
+	// calls is the raw JSON-RPC id of each.
+	calls map[any]bool
+	// resume is, over Streamable HTTP, the call a stream that ended without
+	// its reply answers, by the last event id of that stream, which the
+	// request resuming it names.
+	resume map[string]any
+}
+
+func newTaskCalls() *taskCalls {
+	return &taskCalls{calls: map[any]bool{}, resume: map[string]any{}}
+}
+
+// outbound is m as it is to be sent, which is m itself unless it is a
+// marked tools/call, and the id of the tools/call it records, else nil.
+func (c *taskCalls) outbound(m jsonrpc.Message) (jsonrpc.Message, any) {
+	r, ok := m.(*jsonrpc.Request)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case r.Method == "tools/call" && r.ID.IsValid():
+		id := r.ID.Raw()
 		c.mu.Lock()
-		c.calls[r.ID.Raw()] = true
+		c.calls[id] = true
 		c.mu.Unlock()
 		if p, changed := stripNoTasks(r.Params); changed {
 			cp := *r
 			cp.Params = p
-			m = &cp
+			return &cp, id
+		}
+		return m, id
+	case r.Method == cancelledMethod && !r.ID.IsValid():
+		var p struct {
+			RequestID any `json:"requestId"`
+		}
+		if json.Unmarshal(r.Params, &p) == nil {
+			if id, err := jsonrpc.MakeID(p.RequestID); err == nil {
+				c.forget(id.Raw())
+			}
 		}
 	}
-	return c.Connection.Write(ctx, m)
+	return m, nil
+}
+
+// forget drops the call with id, which will not be answered.
+func (c *taskCalls) forget(id any) {
+	if id == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.calls, id)
+	for last, call := range c.resume {
+		if call == id {
+			delete(c.resume, last)
+		}
+	}
+}
+
+// waiting reports whether the call with id has had no reply.
+func (c *taskCalls) waiting(id any) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls[id]
 }
 
 // stripNoTasks removes the no-tasks mark from a tools/call's params and,
@@ -246,19 +344,16 @@ func stripNoTasks(params json.RawMessage) (json.RawMessage, bool) {
 	return out, true
 }
 
-func (c *tasksConn) Read(ctx context.Context) (jsonrpc.Message, error) {
-	m, err := c.Connection.Read(ctx)
-	if err != nil {
-		return m, err
-	}
+// inbound is m as the SDK is to read it, which is m itself unless it
+// answers a recorded call with a task.
+func (c *taskCalls) inbound(m jsonrpc.Message) (jsonrpc.Message, error) {
 	r, ok := m.(*jsonrpc.Response)
 	if !ok {
 		return m, nil
 	}
-	c.mu.Lock()
-	isCall := c.calls[r.ID.Raw()]
-	delete(c.calls, r.ID.Raw())
-	c.mu.Unlock()
+	id := r.ID.Raw()
+	isCall := c.waiting(id)
+	c.forget(id)
 	if !isCall || r.Error != nil {
 		return m, nil
 	}

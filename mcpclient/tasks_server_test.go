@@ -128,7 +128,8 @@ func declaresTasks(req *sdk.CallToolRequest) bool {
 type tasksServerOption func(*tasksServerConfig)
 
 type tasksServerConfig struct {
-	alwaysTask bool
+	alwaysTask  bool
+	listChanged bool
 }
 
 // withAlwaysTask makes every tools/call a task, whether or not its caller
@@ -137,6 +138,11 @@ type tasksServerConfig struct {
 // caller that waits for it inline.
 func withAlwaysTask() tasksServerOption {
 	return func(c *tasksServerConfig) { c.alwaysTask = true }
+}
+
+// withListChanged has the server say when its tools change.
+func withListChanged() tasksServerOption {
+	return func(c *tasksServerConfig) { c.listChanged = true }
 }
 
 // newTasksServer serves "slow", which waits for release (or its
@@ -148,7 +154,7 @@ func newTasksServer(t *testing.T, release <-chan struct{}, sawCaps chan<- bool, 
 	for _, o := range opts {
 		o(&cfg)
 	}
-	caps := &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}}
+	caps := &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{ListChanged: cfg.listChanged}}
 	caps.AddExtension(TasksExtension, nil)
 	srv := sdk.NewServer(&sdk.Implementation{Name: "tasks-test-server", Version: "0"}, &sdk.ServerOptions{Capabilities: caps})
 	srv.AddTool(&sdk.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}},
