@@ -412,13 +412,19 @@ type remoteTask struct {
 	last     agenttool.TaskState
 	interval time.Duration
 	ended    bool
+	// fresh is when a poll or State last read last from the server, zero
+	// for the seed, and epoch counts the calls that make it stale (an
+	// answer, a cancel): a read begun under an older epoch is not fresh.
+	fresh   time.Time
+	epoch   int
+	changed chan struct{}
 }
 
 // newRemoteTask is the handle on the task wt, from a result whose _meta
 // is meta: one that names its output is a [remoteOutputTask].
 func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
 	t := &remoteTask{s: s, id: wt.TaskID, done: make(chan struct{}), kick: make(chan struct{}, 1)}
-	t.set(wt, true)
+	t.set(wt, true, 0)
 	// A seed that is already terminal carries no result: read it at once.
 	if agenttool.TaskStatus(wt.Status).Terminal() {
 		t.kick <- struct{}{}
@@ -466,6 +472,56 @@ func (t *remoteTask) isEnded() bool {
 	return t.ended
 }
 
+// Changed implements [agenttool.TaskNotifier]: the channel is closed when
+// a read of the task differs from the one before in status, message or
+// the keys of its questions.
+func (t *remoteTask) Changed() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ended {
+		return closedTaskChan
+	}
+	if t.changed == nil {
+		t.changed = make(chan struct{})
+	}
+	return t.changed
+}
+
+var closedTaskChan = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// notifyLocked wakes the watchers; t.mu is held.
+func (t *remoteTask) notifyLocked() {
+	if t.changed != nil {
+		close(t.changed)
+		t.changed = nil
+	}
+}
+
+// stale makes the next State a live read, and a read already begun not
+// fresh.
+func (t *remoteTask) stale() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.epoch++
+	t.fresh = time.Time{}
+}
+
+func sameState(a, b agenttool.TaskState) bool {
+	if a.Status != b.Status || a.Message != b.Message || len(a.Questions) != len(b.Questions) {
+		return false
+	}
+	for k := range a.Questions {
+		if _, ok := b.Questions[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *remoteTask) snapshot() agenttool.TaskState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -475,7 +531,8 @@ func (t *remoteTask) snapshot() agenttool.TaskState {
 // set takes a state read from the server; a terminal one ends the task,
 // unless it is the seed of a CreateTaskResult, which carries no result
 // or error. It reports whether the task has ended.
-func (t *remoteTask) set(wt wireTask, seed bool) bool {
+// epoch is the one the read began under.
+func (t *remoteTask) set(wt wireTask, seed bool, epoch int) bool {
 	st := stateOf(wt)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -490,10 +547,18 @@ func (t *remoteTask) set(wt wireTask, seed bool) bool {
 	if seed && st.Status.Terminal() {
 		st.Status = agenttool.TaskWorking
 	}
+	changed := !sameState(t.last, st)
 	t.last = st
+	if !seed && epoch == t.epoch {
+		t.fresh = time.Now()
+	}
 	if st.Status.Terminal() {
 		t.ended = true
 		close(t.done)
+		changed = true
+	}
+	if changed {
+		t.notifyLocked()
 	}
 	return t.ended
 }
@@ -515,6 +580,7 @@ func (t *remoteTask) end(err error) {
 	t.last.Message = err.Error()
 	t.ended = true
 	close(t.done)
+	t.notifyLocked()
 }
 
 func (t *remoteTask) poll(ctx context.Context) {
@@ -545,6 +611,7 @@ func (t *remoteTask) poll(ctx context.Context) {
 // other than the server not knowing the task is taken as passing, and
 // the task polled again.
 func (t *remoteTask) fetch(ctx context.Context) bool {
+	epoch := t.currentEpoch()
 	wt, _, err := t.s.getTask(ctx, t.id)
 	if err != nil {
 		var we *jsonrpc.Error
@@ -554,15 +621,38 @@ func (t *remoteTask) fetch(ctx context.Context) bool {
 		}
 		return t.isEnded()
 	}
-	return t.set(wt, false)
+	return t.set(wt, false, epoch)
 }
 
-// State implements [agenttool.Task]: the end once there is one, and
-// otherwise the task read now.
+func (t *remoteTask) currentEpoch() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.epoch
+}
+
+// State implements [agenttool.Task]: the end once there is one, the
+// poll's own read while it is younger than the poll interval and no
+// answer or cancel has come since, and otherwise the task read now.
 func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
-	if t.isEnded() {
-		return t.snapshot(), nil
+	t.mu.Lock()
+	if t.ended {
+		defer t.mu.Unlock()
+		return t.last, nil
 	}
+	if !t.fresh.IsZero() && time.Since(t.fresh) < t.interval {
+		st := t.last
+		t.mu.Unlock()
+		if len(st.Questions) > 0 {
+			qs := make(map[string]agenttool.Elicitation, len(st.Questions))
+			for k, q := range st.Questions {
+				qs[k] = q
+			}
+			st.Questions = qs
+		}
+		return st, nil
+	}
+	epoch := t.epoch
+	t.mu.Unlock()
 	wt, _, err := t.s.getTask(ctx, t.id)
 	if err != nil {
 		var we *jsonrpc.Error
@@ -572,7 +662,7 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 		}
 		return agenttool.TaskState{}, err
 	}
-	t.set(wt, false)
+	t.set(wt, false, epoch)
 	if t.isEnded() {
 		return t.snapshot(), nil
 	}
@@ -582,7 +672,9 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 // Cancel implements [agenttool.Task] with tasks/cancel; the poll then
 // reads the cancelled end.
 func (t *remoteTask) Cancel(ctx context.Context) error {
+	t.stale()
 	_, err := sdk.CallCustomMethod[*taskParams, *emptyTaskResult](withTaskName(ctx, t.id), t.s.Session(), TasksCancelMethod, &taskParams{TaskID: t.id})
+	t.stale()
 	t.kickNow()
 	return err
 }
@@ -597,7 +689,9 @@ func (t *remoteTask) Answer(ctx context.Context, key string, a agenttool.Answer)
 	if m := answerMeta(a); m != nil {
 		res["_meta"] = m
 	}
+	t.stale()
 	_, err := sdk.CallCustomMethod[*updateTaskParams, *emptyTaskResult](withTaskName(ctx, t.id), t.s.Session(), TasksUpdateMethod, &updateTaskParams{TaskID: t.id, InputResponses: map[string]any{key: res}})
+	t.stale()
 	t.kickNow()
 	return err
 }
@@ -661,5 +755,6 @@ func stateOf(wt wireTask) agenttool.TaskState {
 var (
 	_ agenttool.Task         = (*remoteTask)(nil)
 	_ agenttool.TaskAnswerer = (*remoteTask)(nil)
+	_ agenttool.TaskNotifier = (*remoteTask)(nil)
 	_ agenttool.TaskOutput   = (*remoteOutputTask)(nil)
 )

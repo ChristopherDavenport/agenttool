@@ -229,6 +229,7 @@ func toolProperties(t *testing.T) map[string][]string {
 		"Task":            "a handle in a Result, not a property of a tool",
 		"TaskAnswerer":    "a property of a Task",
 		"TaskOutput":      "a property of a Task",
+		"TaskNotifier":    "a property of a Task",
 		"EventSink":       "a capability of the harness, found on the context",
 		"EventSource":     "a producer the harness watches, not a property of a tool",
 		"EventPositioner": "an optional property of a sink, not of a tool",
