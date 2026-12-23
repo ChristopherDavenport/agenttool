@@ -5,6 +5,14 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: mcpserver cancels the task a tool hands back when its call was
+  cancelled meanwhile, or when the answer that names the task cannot be
+  made. The client never gets the id of such a task, so it ran on where no
+  one could see or stop it: a command sent to the background and cancelled
+  before the call had answered, say.
+
 ## v0.0.46 - 2026-12-22
 
 - Changed (breaking): a task's output is for reading while the task runs,

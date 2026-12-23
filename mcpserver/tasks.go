@@ -579,14 +579,23 @@ func (ts *TaskServer) middleware(next sdk.MethodHandler) sdk.MethodHandler {
 			if t == nil {
 				break
 			}
-			t, err := ts.adopt(t)
-			if err != nil {
+			// A task whose id never reaches the client, because it gave the
+			// call up or the answer cannot be made, would run where no one
+			// could see or stop it.
+			stop := func() { _ = t.Cancel(context.WithoutCancel(ctx)) }
+			if err := ctx.Err(); err != nil {
+				stop()
 				return nil, err
 			}
-			out, err := ts.created(ctx, t, r)
+			served, err := ts.adopt(t)
 			if err != nil {
-				// The client never got the id.
-				ts.forget(t.ID())
+				stop()
+				return nil, err
+			}
+			out, err := ts.created(ctx, served, r)
+			if err != nil {
+				stop()
+				ts.forget(served.ID())
 				return nil, err
 			}
 			return out, nil

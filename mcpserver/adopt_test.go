@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -485,4 +486,71 @@ func TestAnUncomparableTaskIsAdoptedAndRead(t *testing.T) {
 	if end := taskEnd(t, res.Task); end.Status != agenttool.TaskCompleted {
 		t.Fatalf("end %+v", end)
 	}
+}
+
+// A call given up before it handed its task back leaves no task running:
+// the client never gets the id, so no one could stop it later. The tool
+// here makes its task and hands it back only once its call is cancelled.
+func TestTaskOfAnAbandonedCallIsCancelled(t *testing.T) {
+	abandon := func(t *testing.T, task func(context.Context) (agenttool.Task, error)) *TaskServer {
+		t.Helper()
+		called := make(chan struct{})
+		tool := agenttool.NewFunc("late", "hands back a task late", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
+			made, err := task(ctx)
+			close(called)
+			<-ctx.Done()
+			return agenttool.Result{Task: made}, err
+		})
+		srv, err := NewServer("late", "0", tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts, err := AddTasks(srv, TasksOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := (&tasksFixture{srv: srv, ts: ts}).connect(t, mcpclient.WithTasks())
+		ctx, cancel := context.WithCancel(harnessCtx())
+		defer cancel()
+		go func() {
+			<-called
+			cancel()
+		}()
+		if _, err := remoteTool(t, r, "late").Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)}); err == nil {
+			t.Fatal("the abandoned call answered")
+		}
+		return ts
+	}
+	t.Run("one owned elsewhere", func(t *testing.T) {
+		fake := newFakeTask(t, "theirs")
+		ts := abandon(t, func(context.Context) (agenttool.Task, error) { return fake, nil })
+		waitFor(t, func() bool { return fake.cancels() > 0 })
+		ts.mu.Lock()
+		defer ts.mu.Unlock()
+		if n := len(ts.adopted); n != 0 {
+			t.Errorf("the server serves %d tasks no client knows", n)
+		}
+	})
+	t.Run("one of the server's", func(t *testing.T) {
+		started := make(chan agenttool.Task, 1)
+		abandon(t, func(ctx context.Context) (agenttool.Task, error) {
+			var task agenttool.Task
+			tasks, ok := agenttool.TasksFrom(ctx)
+			err := errors.New("the call takes no tasks")
+			if ok {
+				task, err = tasks.Start(ctx, func(ctx context.Context) (agenttool.Result, error) {
+					<-ctx.Done()
+					return agenttool.Result{}, ctx.Err()
+				})
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			started <- task
+			return task, err
+		})
+		if st := taskEnd(t, <-started); st.Status != agenttool.TaskCancelled {
+			t.Errorf("the task ended %s, want cancelled", st.Status)
+		}
+	})
 }
