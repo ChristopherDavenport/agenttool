@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.48 - 2026-12-23
 
 - Fixed: mcpserver also cancels the task of a call given up by a client
   that takes questions as results. Such a call runs detached from its
