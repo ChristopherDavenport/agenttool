@@ -470,6 +470,15 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 			return callResultOf(ctx, res, err), nil
 		}
 		go func() {
+			// A request that took the result has its task from there on; with
+			// none left to take it, no one could stop the task later.
+			defer func() {
+				if t := r.res.Task; t != nil {
+					if <-r.over; !r.taken.Load() {
+						_ = t.Cancel(context.WithoutCancel(ctx))
+					}
+				}
+			}()
 			defer close(r.done)
 			defer r.cancel()
 			r.res, r.err = tl.Execute(ctx, call)

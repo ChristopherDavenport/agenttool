@@ -490,8 +490,17 @@ func TestAnUncomparableTaskIsAdoptedAndRead(t *testing.T) {
 
 // A call given up before it handed its task back leaves no task running:
 // the client never gets the id, so no one could stop it later. The tool
-// here makes its task and hands it back only once its call is cancelled.
+// here makes its task and hands it back only once its call is cancelled. A
+// client that takes questions has its calls run detached from the request,
+// so both ways are held to it.
 func TestTaskOfAnAbandonedCallIsCancelled(t *testing.T) {
+	t.Run("plain client", func(t *testing.T) { testAbandonedTask(t, mcpclient.WithTasks()) })
+	t.Run("client that takes questions", func(t *testing.T) {
+		testAbandonedTask(t, mcpclient.WithTasks(), mcpclient.WithElicitation())
+	})
+}
+
+func testAbandonedTask(t *testing.T, opts ...mcpclient.Option) {
 	abandon := func(t *testing.T, task func(context.Context) (agenttool.Task, error)) *TaskServer {
 		t.Helper()
 		called := make(chan struct{})
@@ -509,7 +518,7 @@ func TestTaskOfAnAbandonedCallIsCancelled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := (&tasksFixture{srv: srv, ts: ts}).connect(t, mcpclient.WithTasks())
+		r := (&tasksFixture{srv: srv, ts: ts}).connect(t, opts...)
 		ctx, cancel := context.WithCancel(harnessCtx())
 		defer cancel()
 		go func() {
@@ -553,4 +562,30 @@ func TestTaskOfAnAbandonedCallIsCancelled(t *testing.T) {
 			t.Errorf("the task ended %s, want cancelled", st.Status)
 		}
 	})
+}
+
+// A task whose call was answered is the client's: the run that made it is
+// over, and leaves it running.
+func TestTaskOfADetachedCallRunsOn(t *testing.T) {
+	fake := newFakeTask(t, "theirs")
+	srv, err := NewServer("s", "0", agenttool.NewFunc("run", "hands back a task", nil, func(context.Context, agenttool.Call) (agenttool.Result, error) {
+		return agenttool.Result{Task: fake}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := AddTasks(srv, TasksOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := (&tasksFixture{srv: srv, ts: ts}).connect(t, mcpclient.WithTasks(), mcpclient.WithElicitation())
+	res := callTask(t, r, "run")
+	time.Sleep(50 * time.Millisecond)
+	if n := fake.cancels(); n != 0 {
+		t.Fatalf("the task was cancelled %d times", n)
+	}
+	fake.finish("done")
+	if st := taskEnd(t, res.Task); st.Status != agenttool.TaskCompleted {
+		t.Errorf("the task ended %s, want completed", st.Status)
+	}
 }
