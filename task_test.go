@@ -305,9 +305,13 @@ func TestKeepOutputReadsWhatTheWorkWrote(t *testing.T) {
 	waitDone(t, plain)
 }
 
-// A goroutine the work leaves behind that writes after the task ended
-// does not change its output or its size, and the write reports success.
-func TestKeepOutputIsSealedAtTheEnd(t *testing.T) {
+// The output is read while the work runs and let go when it returns: no
+// bytes, the count of all written as next. A goroutine the work leaves
+// behind that writes after that changes nothing, and its write reports
+// success.
+func TestKeepOutputIsLetGoAtTheEnd(t *testing.T) {
+	printed := make(chan struct{})
+	release := make(chan struct{})
 	resume := make(chan struct{})
 	wrote := make(chan struct{})
 	tasks := &agenttool.LocalTasks{KeepOutput: 64}
@@ -322,25 +326,64 @@ func TestKeepOutputIsSealedAtTheEnd(t *testing.T) {
 			}
 			close(wrote)
 		}()
+		close(printed)
+		<-release
 		return agenttool.Text("done"), nil
 	})
-	st := waitDone(t, task)
-	if st.Status != agenttool.TaskCompleted {
+	out := task.(agenttool.TaskOutput)
+	total := int64(len("printed\n"))
+	<-printed
+	text, next, err := out.Output(context.Background(), 0)
+	if err != nil || string(text) != "printed\n" || next != total {
+		t.Fatalf("while running: %q, %d, %v", text, next, err)
+	}
+	close(release)
+	if st := waitDone(t, task); st.Status != agenttool.TaskCompleted {
 		t.Fatalf("status %s", st.Status)
 	}
-	out := task.(agenttool.TaskOutput)
-	before, nextBefore, err := out.Output(context.Background(), 0)
-	if err != nil || string(before) != "printed\n" || nextBefore != int64(len("printed\n")) {
-		t.Fatalf("before the late write: %q, %d, %v", before, nextBefore, err)
+	gone := func(when string) {
+		t.Helper()
+		for _, since := range []int64{0, 3, total} {
+			text, next, err := out.Output(context.Background(), since)
+			if err != nil || len(text) != 0 || next != total {
+				t.Fatalf("%s: Output(%d) = %q, %d, %v; want no bytes and %d", when, since, text, next, err, total)
+			}
+		}
 	}
+	gone("ended")
 	close(resume)
 	<-wrote
-	after, nextAfter, err := out.Output(context.Background(), 0)
-	if err != nil || string(after) != string(before) || nextAfter != nextBefore {
-		t.Fatalf("after the late write: %q, %d, %v; was %q, %d", after, nextAfter, err, before, nextBefore)
-	}
+	gone("after the late write")
 	if st, _ := task.State(context.Background()); st.Status != agenttool.TaskCompleted {
 		t.Fatalf("status changed to %s", st.Status)
+	}
+}
+
+// A running task states no TTL; an ended one the time it ran plus the
+// owner's, so that Created plus TTL is its end plus the owner's TTL.
+func TestTaskStatesItsTTLFromTheEnd(t *testing.T) {
+	for _, ttl := range []time.Duration{0, time.Minute} {
+		release := make(chan struct{})
+		tasks := &agenttool.LocalTasks{TTL: ttl}
+		task, err := tasks.Start(context.Background(), func(context.Context) (agenttool.Result, error) {
+			<-release
+			return agenttool.Text("done"), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st, _ := task.State(context.Background()); st.TTL != 0 {
+			t.Fatalf("ttl %v: running states %v", ttl, st.TTL)
+		}
+		close(release)
+		st := waitDone(t, task)
+		want := time.Duration(0)
+		if ttl > 0 {
+			want = st.Updated.Sub(st.Created) + ttl
+		}
+		if st.TTL != want {
+			t.Fatalf("ttl %v: ended states %v, want %v", ttl, st.TTL, want)
+		}
 	}
 }
 

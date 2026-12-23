@@ -56,7 +56,9 @@ type TaskState struct {
 	// Created and Updated are when the task began and last changed.
 	Created, Updated time.Time
 	// TTL is how long after Created the task's owner keeps it; zero is
-	// no limit. A remote owner may discard it after.
+	// no limit. A remote owner may discard it after. It may change over
+	// the task's life: [LocalTasks] states none while a task runs and,
+	// once it has ended, the time it ran plus the time it is kept.
 	TTL time.Duration
 	// Result is the call's result, on a completed task only.
 	Result *Result
@@ -260,10 +262,13 @@ func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
 const BackgroundKindTask = "task"
 
 // TaskOutput is an optional property of a [Task] whose owner keeps what
-// its work prints while it runs. since is a byte offset into the whole
-// output; Output returns what is still kept from there, and next, the
-// offset after the last byte so far. When the owner no longer keeps
-// since, text starts later, and next-len(text)-since bytes were dropped.
+// its work prints while it runs, so that it can be read while the work
+// runs. It is no record of the task: an owner may let the bytes go when
+// the task ends, as [LocalTasks] does, and what is delivered is the
+// task's result. since is a byte offset into the whole output; Output
+// returns what is still kept from there, and next, the offset after the
+// last byte so far. When the owner no longer keeps since, text starts
+// later, and next-len(text)-since bytes were dropped.
 // It never blocks: a reader that wants to wait waits on Done or a timer.
 // MCP has no channel for it in a message; a server that keeps a task's
 // output serves it as a resource, read from an offset (RFC 0002, Output
@@ -275,9 +280,10 @@ type TaskOutput interface {
 
 // TaskWriter is where the work of a task writes its output, as
 // [SetTaskMessage] is where it says how it is going. Outside a task
-// whose owner keeps output it is io.Discard. Once the work has returned,
-// the output is sealed: a write after that is dropped, and reports the
-// length written with no error.
+// whose owner keeps output it is io.Discard. What is written can be read
+// while the work runs. Once the work has returned, the output is sealed
+// and let go: a write after that is dropped, and reports the length
+// written with no error. What the work is to deliver goes in its result.
 func TaskWriter(ctx context.Context) io.Writer {
 	if b, ok := ctx.Value(outputKey{}).(*tail); ok {
 		return b
@@ -287,11 +293,12 @@ func TaskWriter(ctx context.Context) io.Writer {
 
 type outputKey struct{}
 
-// tail keeps the newest max bytes written, counting all of them. It holds
-// up to 2*max: a write appends, and only when the buffer passes 2*max does
-// it move the newest max bytes to the front, in place. So a full tail
-// copies once per max bytes written and does not reallocate on each write.
-// Output serves the newest max of what it holds.
+// tail keeps the newest max bytes written, counting all of them, until it
+// is sealed, and then only the count. It holds up to 2*max: a write
+// appends, and only when the buffer passes 2*max does it move the newest
+// max bytes to the front, in place. So a full tail copies once per max
+// bytes written and does not reallocate on each write. Output serves the
+// newest max of what it holds.
 type tail struct {
 	mu     sync.Mutex
 	buf    []byte
@@ -315,12 +322,12 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// seal ends the output: later writes are dropped, and what was kept stays
-// readable.
+// seal ends the output: the kept bytes are let go and later writes are
+// dropped. Output then returns no bytes, and the total as next.
 func (t *tail) seal() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.sealed = true
+	t.sealed, t.buf = true, nil
 }
 
 // Output returns the kept bytes from since, which is raised to the first
@@ -347,8 +354,11 @@ func SetTaskMessage(ctx context.Context, msg string) {
 // for a harness running its own tools and for a server serving them as
 // tasks. Its tasks end with the process.
 type LocalTasks struct {
-	// TTL is the TTL each task states; zero for none. LocalTasks keeps
-	// tasks until Forget, whatever it says.
+	// TTL is how long an ended task is kept, as its state says it; zero
+	// states none. A running task states none, and an ended one states
+	// the time it ran plus TTL, so that Created plus [TaskState.TTL] is
+	// its end plus TTL. LocalTasks keeps tasks until Forget, whatever it
+	// says.
 	TTL time.Duration
 	// AskThroughTask routes the work's questions through the task: an
 	// elicitation the work makes turns the task input required, with
@@ -359,10 +369,12 @@ type LocalTasks struct {
 	// tools.
 	AskThroughTask bool
 	// KeepOutput is how many bytes of each task's output, what its work
-	// writes to [TaskWriter], are kept for [TaskOutput]. Zero keeps none,
-	// and the handles do not implement TaskOutput. The output is sealed
-	// when the work returns, so a write a goroutine the work left makes
-	// afterwards does not change what the task says it printed.
+	// writes to [TaskWriter], are kept for [TaskOutput] while the work
+	// runs. Zero keeps none, and the handles do not implement TaskOutput.
+	// When the work returns the output is sealed and its bytes let go:
+	// Output returns none, with the count of all the work wrote as next,
+	// which a write a goroutine the work left makes afterwards does not
+	// change.
 	KeepOutput int
 
 	mu    sync.Mutex
@@ -383,7 +395,8 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 	wctx, cancel := context.WithCancel(rec)
 	lt := &localTask{
 		id:      id,
-		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now, TTL: l.TTL},
+		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now},
+		keep:    l.TTL,
 		cancel:  cancel,
 		done:    make(chan struct{}),
 		waiting: map[string]chan Answer{},
@@ -448,6 +461,8 @@ type localTask struct {
 	// why is the reason the task was cancelled, from the first Cancel
 	// that gave one.
 	why string
+	// keep is the owner's TTL: how long the task is kept once ended.
+	keep time.Duration
 	// rec carries the call and the recorder the records are written
 	// with, without cancellation.
 	rec context.Context
@@ -487,7 +502,7 @@ func (t *localTask) run(ctx context.Context, fn TaskFunc) {
 		return res, err, nil
 	}()
 	// Sealed before the status turns terminal: a reader that sees the end
-	// sees the output the work made, and no later write joins it.
+	// sees the count of all the work wrote, and no later write joins it.
 	if t.out != nil {
 		t.out.seal()
 	}
@@ -536,6 +551,10 @@ func (t *localTask) update(fn func(*TaskState)) {
 	}
 	fn(&t.state)
 	t.state.Updated = time.Now().UTC()
+	if t.state.Status.Terminal() && t.keep > 0 {
+		// TTL counts from Created, and the task is kept from its end.
+		t.state.TTL = max(t.state.Updated.Sub(t.state.Created), 0) + t.keep
+	}
 	if t.changed != nil {
 		close(t.changed)
 		t.changed = nil

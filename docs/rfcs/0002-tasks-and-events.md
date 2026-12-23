@@ -248,6 +248,18 @@ its owner failed.
 A terminal status never changes. Cancel is cooperative: the task may
 still complete or fail if the work ended first.
 
+**TTL.** The TTL is how long after it was created the owner keeps the
+task, none where there is no limit. It is there for a client to fetch the
+result, so it counts from the end: a running task states none, and an
+ended one states the time it ran plus the time it is kept, so that
+created plus TTL is its end plus that. `LocalTasks.TTL` and
+`mcpserver.TasksOptions.TTL` are the time kept; `mcpserver` keeps an ended
+task 10 minutes by default, and one a tool handed back as long, from when
+it saw it end. A handle that stopped following its task is kept as long
+from then, and states a TTL from then, whatever its status says. Over MCP
+`ttlMs` is null while the task runs and is counted from `createdAt`; the
+extension lets it change over a task's life.
+
 **Why it was cancelled.** A cancelled task's message says who ended it.
 A harness cancels with a reason on the context (`ContextWithCancelReason`),
 one of these, which readers match on:
@@ -387,6 +399,13 @@ that keeps it, `LocalTasks` with `KeepOutput`, keeps the last bytes and
 implements `TaskOutput`: `Output(since)` returns what is kept from a
 byte offset and the offset to read from next, and never blocks.
 
+The output is for reading while the work runs, and no record: what the
+work delivers is the task's result, and nothing keeps a history of what it
+printed. `LocalTasks` seals the output when the work returns and lets the
+bytes go; `Output` then returns none, with the total as next, which by the
+contract above says the rest was dropped. A write after that changes
+nothing.
+
 A harness that takes tasks SHOULD offer the model one tool that reads a
 task's new output by id, keeping the read position per task, and showing
 the task's message for a task without `TaskOutput`. One tool serves
@@ -402,6 +421,12 @@ URI template the server advertises:
 agenttool://tasks/{taskId}/output{?offset,limit}
 ```
 
+It serves the tasks it started, and a task a tool handed back that is a
+`TaskOutput`, such as another server's: under the id it serves that task
+with, read from the task itself with no copy kept, and an error of that
+task is an error of the read. So output crosses a chain of
+servers and is held only where the work runs.
+
 A read of `...?offset=N&limit=M` returns, as a blob, the bytes from
 offset N, at most M of them; an absent limit is no limit. The content's
 `_meta` carries three things, namespaced as the binding's other keys
@@ -415,22 +440,25 @@ are:
 - `io.github.christopherdavenport.agenttool/size`: all the bytes the
   owner has written so far, including those it no longer keeps.
 - `io.github.christopherdavenport.agenttool/done`: true once the size is
-  final, which it is once the task has ended.
+  final, which it is once the task has ended. A handle that only stopped
+  following its task has not seen it end.
 
 An offset or limit that is not a non-negative whole number is refused
-with -32602 (invalid params). A task the owner does not have is not
-found: an unknown id, or one the owner has forgotten. So a remote task's
-output is gone once its TTL has passed, while a local handle keeps it for
-as long as the handle lives. The task's id is the only guard on its
-output: reading it does not require the client to have declared the
-tasks extension.
+with -32602 (invalid params). A read once the task has ended is no error
+while the owner still has the task: an owner that let the bytes go answers
+with an empty content, the offset the size, done. A task the owner does
+not have is not found: an unknown id, or one the owner has forgotten. A
+server that reads through to the task behind one of its own answers with
+an error once that task's owner has forgotten it, though the server still
+has its own. The task's id is the only guard on its output: reading it
+does not require the client to have declared the tasks extension.
 
-A task whose owner keeps output says so in the `_meta` of its
+A task whose output is served says so in the `_meta` of its
 `tasks/get` result and of its `CreateTaskResult`, under
 `io.github.christopherdavenport.agenttool/output`, naming the URI
 without its query. A client takes the task's handle as a `TaskOutput`
-when that key is there; a task whose owner keeps none carries neither
-the key nor the template, and reads as a message only, as before. A
+when that key is there; a task with no output to serve carries no such
+key, and reads as a message only, as before. A
 handle's `Output(since)` is one such read from `since`: it returns the
 bytes with the offset after them, as `TaskOutput` defines.
 
@@ -1147,9 +1175,9 @@ speaks.
 - **Which to drop.** A full inbox drops the oldest; a source whose
   latest state is what matters (a CI status) would drop the newest but
   one. Whether a source can say so is open.
-- **TTL.** `LocalTasks` states a TTL and keeps tasks until `Forget`; a
-  server needs expiry, and `LocalEvents` bounds by count alone, where
-  MCP's emit buffer also bounds by age.
+- **TTL.** `LocalTasks` states a TTL from a task's end and keeps tasks
+  until `Forget`; a server needs expiry, and `LocalEvents` bounds by count
+  alone, where MCP's emit buffer also bounds by age.
 - **The client scenarios.** The client half has not been run against
   the conformance suite's client scenarios.
 - **A remote executor's consent.** A task a remote executor runs is
@@ -1173,7 +1201,8 @@ speaks.
 
 ## Changes proposed for 0.7
 
-Not yet implemented; the Status line moves when it is.
+The last three below, on a task's output and TTL, are implemented. The
+others are not yet. The Status line moves when all of them are.
 
 - Delivery, the record: a late result is recorded as the call's late
   output, and the form the model was sent, where it differs, as a
@@ -1193,6 +1222,16 @@ Not yet implemented; the Status line moves when it is.
   in its place and reports the presentation, which the record holds.
   `EventItem`, `EventOf`, `EventGap`, `EventGapItem` and `EventGapOf`
   are the item types.
+- A task's output is read while it runs and let go when it ends. 0.6 kept
+  it for as long as the task. What is delivered is the result.
+- The output of a task a tool handed back, another server's among them, is
+  read through to it, with no copy. 0.6 served only the output of the
+  server's own tasks.
+- A TTL counts from the task's end: none stated while it runs, and then
+  the time it ran plus the time kept. 0.6 counted it from the task's
+  creation, so a task that ran longer than its TTL was forgotten as it
+  ended. `mcpserver` keeps an ended task 10 minutes by default, was an
+  hour.
 
 ## Changes since 0.5
 

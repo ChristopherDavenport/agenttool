@@ -7,6 +7,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,6 +65,7 @@ func (f *fakeTask) end(status agenttool.TaskStatus, res *agenttool.Result) {
 	}
 	f.st.Status = status
 	f.st.Result = res
+	f.st.Updated = time.Now()
 	close(f.done)
 }
 
@@ -127,13 +130,17 @@ func TestAdoptedTaskIsRead(t *testing.T) {
 	if err != nil || st.Status != agenttool.TaskWorking {
 		t.Fatalf("state %+v, %v", st, err)
 	}
-	if st.TTL != DefaultTaskTTL || st.Created.IsZero() {
+	if st.TTL != 0 || st.Created.IsZero() {
 		t.Fatalf("ttl/created %+v", st)
 	}
 	fake.finish("it is done")
 	end := taskEnd(t, res.Task)
 	if end.Status != agenttool.TaskCompleted || end.Result == nil || end.Result.Output.String() != "it is done" {
 		t.Fatalf("end %+v", end)
+	}
+	// With no TTL stated, an ended task is kept ten minutes.
+	if kept := end.Created.Add(end.TTL).Sub(end.Updated); (kept - 10*time.Minute).Abs() > 100*time.Millisecond {
+		t.Fatalf("kept %v after its end", kept)
 	}
 }
 
@@ -197,13 +204,13 @@ func TestAdoptedTaskWithoutAnswersIgnoresThem(t *testing.T) {
 
 func waitForgotten(t *testing.T, ts *TaskServer, id string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, ok := ts.served(id); !ok {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the adopted task was not forgotten")
+			t.Fatal("the task was not forgotten")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -223,17 +230,172 @@ func TestAdoptedTaskIsForgottenAfterTTL(t *testing.T) {
 	}
 }
 
-// Expiry counts from adoption, whatever Created the task states.
-func TestAdoptedTaskExpiresFromAdoptionNotItsCreated(t *testing.T) {
-	fake := newFakeTask(t, "theirs")
-	fake.st.Created = time.Now().Add(-48 * time.Hour)
-	ts, r := adoptFixture(t, 3*time.Second, func() agenttool.Task { return fake })
-	res := handBack(t, r)
-	fake.finish("done")
-	if _, ok := ts.served(res.Task.ID()); !ok {
-		t.Fatal("forgotten at once: counted from the task's own Created")
+// The TTL counts from the end, for the server's own task and an adopted
+// one alike: none is stated while it runs, however long that is, and an
+// ended one is there for the TTL after its end, which is what its
+// createdAt and ttlMs add up to.
+func TestTaskTTLCountsFromTheEnd(t *testing.T) {
+	// Long enough that a stall of two seconds does not forget the task
+	// before it is looked for.
+	const ttl = 3 * time.Second
+	for _, adopted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("adopted=%v", adopted), func(t *testing.T) {
+			var ts *TaskServer
+			var r *mcpclient.Remote
+			var finish func()
+			name := "writes"
+			if adopted {
+				fake := newFakeTask(t, "theirs")
+				// The task's own clock, far from the server's: the TTL it is
+				// served with is by its Created and Updated.
+				fake.st.Created = time.Now().Add(-48 * time.Hour)
+				ts, r = adoptFixture(t, ttl, func() agenttool.Task { return fake })
+				name, finish = "hand", func() { fake.finish("done") }
+			} else {
+				release := make(chan struct{})
+				srv, err := NewServer("ttl", "0", outputTool(make(chan struct{}), release))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ts, err = AddTasks(srv, TasksOptions{TTL: ttl, PollInterval: 50 * time.Millisecond})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r = (&tasksFixture{srv: srv, ts: ts}).connect(t, mcpclient.WithTasks())
+				finish = func() { close(release) }
+			}
+			began := time.Now()
+			res := callTask(t, r, name)
+			id := res.Task.ID()
+			st, err := res.Task.State(context.Background())
+			if err != nil || st.TTL != 0 {
+				t.Fatalf("running: ttl %v, %v", st.TTL, err)
+			}
+			served, ok := ts.served(id)
+			if !ok {
+				t.Fatal("not served")
+			}
+			sst, err := served.State(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wire, err := json.Marshal(ts.wire(sst, false)); err != nil || !strings.Contains(string(wire), `"ttlMs":null`) {
+				t.Fatalf("running on the wire: %s, %v", wire, err)
+			}
+			// Longer than the TTL: only time passing makes it so.
+			time.Sleep(time.Until(began.Add(ttl + 200*time.Millisecond)))
+			finish()
+			end := taskEnd(t, res.Task)
+			if _, ok := ts.served(id); !ok {
+				t.Fatal("forgotten at its end")
+			}
+			if kept := end.Created.Add(end.TTL).Sub(end.Updated); (kept - ttl).Abs() > 100*time.Millisecond {
+				t.Fatalf("createdAt + ttlMs is %v after the end, want %v", kept, ttl)
+			}
+			waitForgotten(t, ts, id)
+			if since := time.Since(end.Updated); since < ttl {
+				t.Fatalf("forgotten %v after its end, before the TTL", since)
+			}
+		})
 	}
-	waitForgotten(t, ts, res.Task.ID())
+}
+
+// An adopted task whose state gives no end to count from still states the
+// expiry it is forgotten by: one whose handle stopped following it, though
+// it says working, and one that reports no Updated. The server is asked
+// directly, so nothing reads the task but what each step reads.
+func TestAdoptedTaskWithoutAnEndStatesItsExpiry(t *testing.T) {
+	const ttl = 500 * time.Millisecond
+	serve := func(t *testing.T, fake *fakeTask) (*TaskServer, agenttool.Task) {
+		t.Helper()
+		srv, err := NewServer("adopt", "0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts, err := AddTasks(srv, TasksOptions{TTL: ttl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		served, err := ts.adopt(fake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ts, served
+	}
+	state := func(t *testing.T, task agenttool.Task) agenttool.TaskState {
+		t.Helper()
+		st, err := task.State(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	// expires checks that st states an expiry no sooner than the TTL after
+	// since.
+	expires := func(t *testing.T, st agenttool.TaskState, since time.Time) {
+		t.Helper()
+		if at := st.Created.Add(st.TTL); st.TTL == 0 || at.Before(since.Add(ttl)) {
+			t.Fatalf("%s: ttl %v, expiry %v after what is to be counted from, want %v or more", st.Status, st.TTL, at.Sub(since), ttl)
+		}
+	}
+	forgotten := func(t *testing.T, ts *TaskServer, id string, since time.Time) {
+		t.Helper()
+		waitForgotten(t, ts, id)
+		if d := time.Since(since); d < ttl {
+			t.Fatalf("forgotten after %v, before the TTL", d)
+		}
+	}
+
+	t.Run("detached", func(t *testing.T) {
+		fake := newFakeTask(t, "theirs")
+		fake.st.Updated = time.Now() // its last change, long before it detaches
+		ts, served := serve(t, fake)
+		if st := state(t, served); st.TTL != 0 {
+			t.Fatalf("followed: ttl %v", st.TTL)
+		} else if wire, err := json.Marshal(ts.wire(st, false)); err != nil || !strings.Contains(string(wire), `"ttlMs":null`) {
+			t.Fatalf("followed, on the wire: %s, %v", wire, err)
+		}
+		time.Sleep(200 * time.Millisecond) // only time passing sets the two apart
+		detached := time.Now()
+		close(fake.done) // Done closed, the status still working
+		st := state(t, served)
+		if st.Status != agenttool.TaskWorking {
+			t.Fatalf("status %s", st.Status)
+		}
+		expires(t, st, detached)
+		time.Sleep(20 * time.Millisecond)
+		if again := state(t, served); again.TTL != st.TTL {
+			t.Fatalf("ttl %v, then %v: the end was seen once", st.TTL, again.TTL)
+		}
+		forgotten(t, ts, served.ID(), detached)
+	})
+
+	t.Run("ended with no Updated", func(t *testing.T) {
+		fake := newFakeTask(t, "theirs")
+		fake.st.Created = time.Now().Add(-48 * time.Hour)
+		ts, served := serve(t, fake)
+		ended := time.Now()
+		fake.mu.Lock()
+		fake.st.Status = agenttool.TaskCompleted
+		fake.mu.Unlock()
+		expires(t, state(t, served), ended) // terminal before Done is closed
+		close(fake.done)
+		expires(t, state(t, served), ended)
+		forgotten(t, ts, served.ID(), ended)
+	})
+
+	// Expiry may see the end before any read does: the TTL stated later
+	// counts to that sight, not to the read.
+	t.Run("seen first by expiry", func(t *testing.T) {
+		fake := newFakeTask(t, "theirs")
+		ts, served := serve(t, fake)
+		closed := time.Now()
+		close(fake.done)
+		forgotten(t, ts, served.ID(), closed)
+		if st := state(t, served); st.Created.Add(st.TTL).After(time.Now()) {
+			t.Fatalf("a forgotten task states an expiry still to come: ttl %v", st.TTL)
+		}
+	})
 }
 
 func TestAdoptedTaskCancelledThenForgotten(t *testing.T) {

@@ -5,6 +5,31 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed (breaking): a task's output is for reading while the task runs,
+  and no record of it. `LocalTasks` with `KeepOutput`, and so mcpserver
+  with `TasksOptions.KeepOutput`, lets the bytes go when the work returns:
+  `Output` then returns none, with the count of all the work wrote as next,
+  and a read of the resource answers with an empty content at the end,
+  done. What a task delivers is its result.
+- Changed (breaking): a task's TTL counts from its end, not from when it
+  was created, and is only the time a client has to fetch the result.
+  `LocalTasks.TTL` and mcpserver's `TasksOptions.TTL` are how long an ended
+  task is kept: a running task states none (`ttlMs` is null), and an ended
+  one states the time it ran plus that, so `createdAt` plus `ttlMs` is its
+  end plus the TTL. mcpserver forgets a task, one a tool handed back
+  included, once the TTL has passed since it saw the task end; it forgot a
+  task that ran longer than its TTL as soon as it ended. A handle handed
+  back that stopped following its task counts from then, and states a TTL
+  from then though its status is not terminal. `DefaultTaskTTL` is 10
+  minutes, was an hour.
+- Changed (breaking): mcpserver with `KeepOutput` serves the output of a
+  task a tool hands back, when the task is an `agenttool.TaskOutput`, such
+  as one of another server's: under the id the server serves it with, and
+  read from the task itself, with no copy kept. It named no output for such
+  a task.
+
 ## v0.0.45 - 2026-12-22
 
 - Changed (breaking): MCP Tasks are used only over protocol 2026-07-28 and

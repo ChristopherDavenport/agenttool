@@ -77,19 +77,24 @@ func TestTailWritesDoNotReallocateWhenFull(t *testing.T) {
 	}
 }
 
-// A sealed tail drops writes, reports them written, and keeps what it
-// had.
-func TestTailSealDropsLaterWrites(t *testing.T) {
+// A sealed tail lets its bytes go, keeps the count, and drops later
+// writes while reporting them written.
+func TestTailSealLetsTheBytesGo(t *testing.T) {
 	tl := &tail{max: 8}
-	if _, err := tl.Write([]byte("kept")); err != nil {
+	if _, err := tl.Write([]byte("gone")); err != nil {
 		t.Fatal(err)
 	}
 	tl.seal()
+	if tl.buf != nil {
+		t.Fatalf("still holds %d bytes", cap(tl.buf))
+	}
 	if n, err := tl.Write([]byte("late bytes")); n != 10 || err != nil {
 		t.Fatalf("sealed write: %d, %v; want 10, nil", n, err)
 	}
-	text, next, err := tl.Output(context.Background(), 0)
-	if err != nil || string(text) != "kept" || next != 4 {
-		t.Fatalf("after seal: %q, %d, %v", text, next, err)
+	for _, since := range []int64{0, 2, 4, 9} {
+		text, next, err := tl.Output(context.Background(), since)
+		if err != nil || len(text) != 0 || next != 4 {
+			t.Fatalf("Output(%d) after seal: %q, %d, %v", since, text, next, err)
+		}
 	}
 }
