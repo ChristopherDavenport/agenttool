@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.46 - 2026-12-22
 
 - Changed (breaking): a task's output is for reading while the task runs,
   and no record of it. `LocalTasks` with `KeepOutput`, and so mcpserver
