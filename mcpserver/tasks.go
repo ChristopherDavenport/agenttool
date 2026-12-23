@@ -51,7 +51,7 @@ const TasksCodeMissingCapability = -32021
 
 // Defaults of [TasksOptions].
 const (
-	DefaultTaskTTL          = time.Hour
+	DefaultTaskTTL          = 10 * time.Minute
 	DefaultTaskPollInterval = 500 * time.Millisecond
 	// DefaultTaskOutputBytes is how many bytes of each task's output are
 	// kept under [TasksOptions.KeepOutput]: the newest, the rest dropped.
@@ -60,14 +60,14 @@ const (
 
 // TaskOutputURITemplate is the URI template under which a server that
 // keeps tasks' output serves it ([TasksOptions.KeepOutput]): the output
-// of task taskId, read from an offset with ?offset=N&limit=M (see
-// [AddBlobTemplate]).
+// of task taskId while it runs, read from an offset with ?offset=N&limit=M
+// (see [AddBlobTemplate]).
 const TaskOutputURITemplate = "agenttool://tasks/{taskId}/output{?offset,limit}"
 
 // TaskOutputMetaKey is the _meta key of a task's result, the
 // CreateTaskResult and a tasks/get result, under which a server that
-// keeps the task's output names the URI it is read at, the template
-// with no query. Absent for a task whose output is not kept. mcpclient
+// serves the task's output names the URI it is read at, the template
+// with no query. Absent for a task whose output is not served. mcpclient
 // reads it; its copy is byte for byte this.
 const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
 
@@ -79,19 +79,27 @@ const (
 
 // TasksOptions tunes [AddTasks].
 type TasksOptions struct {
-	// TTL is how long after it was created a task is kept, the ttlMs the
-	// server states; zero is [DefaultTaskTTL]. An ended task is forgotten
-	// once its TTL has passed.
+	// TTL is how long an ended task is kept, for a client to fetch its
+	// result; zero is [DefaultTaskTTL]. It is counted from the end: a
+	// running task is kept as long as it runs and states a ttlMs of null,
+	// and an ended one states the time it ran plus TTL, ttlMs being
+	// counted from createdAt. It is forgotten once TTL has passed since
+	// the server saw it end. A handle a tool handed back that stopped
+	// following its task, its Done closed with no terminal status, counts
+	// from then the same way.
 	TTL time.Duration
 	// PollInterval is the pollIntervalMs the server asks of clients;
 	// zero is [DefaultTaskPollInterval].
 	PollInterval time.Duration
-	// KeepOutput keeps each task's output, what its work writes to
-	// [agenttool.TaskWriter], the newest [DefaultTaskOutputBytes] of it,
-	// and serves it at [TaskOutputURITemplate] as a blob a client reads
-	// from an offset. A task whose output is kept says so under
-	// [TaskOutputMetaKey]. Off, no output is kept and no template is
-	// served.
+	// KeepOutput serves tasks' output at [TaskOutputURITemplate] as a
+	// blob a client reads from an offset, for reading while the work
+	// runs; the result is what is delivered. Of a task the server started,
+	// what its work writes to [agenttool.TaskWriter] is kept, the newest
+	// [DefaultTaskOutputBytes] of it, until the work returns. A task a
+	// tool handed back is served when it is an [agenttool.TaskOutput]:
+	// each read goes to that task, and the server keeps no copy. A
+	// task whose output is served says so under [TaskOutputMetaKey]. Off,
+	// no output is kept and no template is served.
 	KeepOutput bool
 }
 
@@ -173,32 +181,29 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 	return ts, nil
 }
 
-// outputMeta is the _meta that names where a task's output is read: nil
-// unless the server serves it ([ts.servesOutput]).
+// outputMeta is the _meta that names where the output of t, a task as the
+// server serves it, is read: nil unless the server keeps output and t has
+// some to read ([outputOf]). The URI holds the id served.
 func (ts *TaskServer) outputMeta(t agenttool.Task) sdk.Meta {
-	if !ts.servesOutput(t) {
+	if _, ok := outputOf(t); !ok || !ts.opts.KeepOutput {
 		return nil
 	}
 	return sdk.Meta{TaskOutputMetaKey: taskOutputPrefix + t.ID() + taskOutputSuffix}
 }
 
-// servesOutput reports whether the server serves t's output at the URI it
-// names: it keeps output, and t is one of its own tasks that keeps it. A
-// handle a tool hands back itself is not, even one that is a TaskOutput:
-// the URI would name nothing the server can read.
-func (ts *TaskServer) servesOutput(t agenttool.Task) bool {
-	if !ts.opts.KeepOutput {
-		return false
+// outputOf is where the output of t, a task as the server serves it, is
+// read: t itself for one of the server's own tasks, and for an adopted one
+// the task behind it, which is read through with no copy kept.
+func outputOf(t agenttool.Task) (agenttool.TaskOutput, bool) {
+	if a, ok := t.(interface{ behind() agenttool.Task }); ok {
+		t = a.behind()
 	}
-	if _, ok := t.(agenttool.TaskOutput); !ok {
-		return false
-	}
-	own, ok := ts.local.Get(t.ID())
-	return ok && own == t
+	out, ok := t.(agenttool.TaskOutput)
+	return out, ok
 }
 
 // outputSource finds the output of the task uri names, by the id in it,
-// when the task is still known and its owner keeps its output.
+// when the task is still served and has output to read ([outputOf]).
 func (ts *TaskServer) outputSource(_ context.Context, uri string) (BlobSource, error) {
 	rest, ok := strings.CutPrefix(uri, taskOutputPrefix)
 	if !ok {
@@ -208,11 +213,11 @@ func (ts *TaskServer) outputSource(_ context.Context, uri string) (BlobSource, e
 	if !ok || id == "" || strings.Contains(id, "/") {
 		return nil, sdk.ResourceNotFoundError(uri)
 	}
-	t, ok := ts.local.Get(id)
+	t, ok := ts.served(id)
 	if !ok {
 		return nil, sdk.ResourceNotFoundError(uri)
 	}
-	out, ok := t.(agenttool.TaskOutput)
+	out, ok := outputOf(t)
 	if !ok {
 		return nil, sdk.ResourceNotFoundError(uri)
 	}
@@ -226,13 +231,22 @@ type taskBlob struct {
 }
 
 // Read implements [BlobSource]. The end is read before the output, so a
-// Done the reader sees means the output is final: the work returned
-// before the task ended.
+// Done the reader sees means the output is final. For one of the server's
+// own tasks the work returned before the task ended; for one a tool handed
+// back, the output is final once its own owner has ended it. A task that
+// ends between the two reads is said not to be done, and the next read
+// says it is. A Done closed by a handle that only stopped following its
+// task ([agenttool.ErrTaskDetached]), whose status is not terminal, is not
+// an end.
 func (b taskBlob) Read(ctx context.Context, offset, limit int64) (BlobChunk, error) {
 	done := false
 	select {
 	case <-b.task.Done():
-		done = true
+		st, err := b.task.State(ctx)
+		if err != nil {
+			return BlobChunk{}, err
+		}
+		done = st.Status.Terminal()
 	default:
 	}
 	text, next, err := b.out.Output(ctx, offset)
@@ -364,7 +378,7 @@ func requestVersion(meta sdk.Meta) string {
 
 // serverTasks is the [agenttool.Tasks] a tool finds under a tools/call
 // that takes tasks: [agenttool.LocalTasks], whose tasks expire once their
-// TTL has passed.
+// TTL has passed since they ended.
 type serverTasks struct{ ts *TaskServer }
 
 func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttool.Task, error) {
@@ -376,35 +390,56 @@ func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttoo
 	return t, nil
 }
 
-// expire forgets t once it has ended and its TTL has passed.
+// endSeer is an adopted task, which remembers when its end was seen.
+type endSeer interface{ sawEnd() time.Time }
+
+var (
+	_ endSeer = (*adoptedTask)(nil)
+	_ endSeer = adoptedAnswerer{}
+)
+
+// expire forgets t once its TTL has passed since it ended, or since its
+// handle stopped following it: since its Done closed.
 func (ts *TaskServer) expire(t agenttool.Task) {
 	<-t.Done()
-	st, _ := t.State(context.Background())
-	from := st.Created
-	if a, ok := t.(interface{ expiryFrom() time.Time }); ok {
-		from = a.expiryFrom()
+	if a, ok := t.(endSeer); ok {
+		a.sawEnd() // what an adopted task's stated TTL counts to
 	}
-	time.AfterFunc(time.Until(from.Add(ts.opts.TTL)), func() { ts.forget(t.ID()) })
+	time.AfterFunc(ts.opts.TTL, func() { ts.forget(t.ID()) })
 }
 
 // adoptedTask is a task a tool handed back that the server's own store does
 // not hold, served under id: always one the server made, never the tool's
-// own, which may be guessable, an upstream system's, or hold a "/". It
-// states the server's retention as its TTL. State reports the task's own
-// Created when it has one, else the time of adoption; expiry always
-// counts from the time of adoption, since the task's clock may be another
-// machine's.
+// own, which may be guessable, an upstream system's, or hold a "/". State
+// reports the task's own Created when it has one, else the time of
+// adoption, and states the server's retention as its TTL: none while the
+// server follows the task, and once it has seen the task end, or its Done
+// close, the time the task ran plus the retention, whatever its status
+// says. The time it ran is the longer of adoption to that sight, by the
+// server's clock, and Created to Updated, by the task's; a task with no
+// Updated is taken to have ended when seen.
 type adoptedTask struct {
 	agenttool.Task
 	id  string
 	at  time.Time
 	ttl time.Duration
+
+	// seen is what sawEnd returns, set by its first call.
+	once sync.Once
+	seen time.Time
+}
+
+// sawEnd is when the server first saw the task's Done closed or its status
+// terminal. Whoever sees it first calls this, which stamps it.
+func (a *adoptedTask) sawEnd() time.Time {
+	a.once.Do(func() { a.seen = time.Now() })
+	return a.seen
 }
 
 func (a *adoptedTask) ID() string { return a.id }
 
-// expiryFrom is the time an adopted task's TTL runs from.
-func (a *adoptedTask) expiryFrom() time.Time { return a.at }
+// behind is the task the tool handed back.
+func (a *adoptedTask) behind() agenttool.Task { return a.Task }
 
 func (a *adoptedTask) State(ctx context.Context) (agenttool.TaskState, error) {
 	st, err := a.Task.State(ctx)
@@ -415,7 +450,21 @@ func (a *adoptedTask) State(ctx context.Context) (agenttool.TaskState, error) {
 	if st.Created.IsZero() {
 		st.Created = a.at
 	}
-	st.TTL = a.ttl
+	ended := st.Status.Terminal()
+	select {
+	case <-a.Done():
+		ended = true // or no longer followed: forgotten all the same
+	default:
+	}
+	st.TTL = 0
+	if ended {
+		seen := a.sawEnd()
+		end := st.Updated
+		if end.IsZero() {
+			end = seen
+		}
+		st.TTL = max(seen.Sub(a.at), end.Sub(st.Created), 0) + a.ttl
+	}
 	return st, nil
 }
 
