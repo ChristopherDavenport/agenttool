@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -222,6 +223,9 @@ type run struct {
 	over     chan struct{}
 	overOnce sync.Once
 
+	// taken is set before over is closed when a request took the result.
+	taken atomic.Bool
+
 	// state is the request state the run is parked under, guarded by
 	// the parked's mutex.
 	state string
@@ -353,6 +357,7 @@ func (p *parked) wait(ctx context.Context, r *run) (*sdk.CallToolResult, error) 
 	for {
 		select {
 		case <-r.done:
+			r.taken.Store(true)
 			r.finish()
 			return callResultOf(ctx, r.res, r.err), nil
 		case a := <-r.asks:
