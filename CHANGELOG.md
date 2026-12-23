@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.47 - 2026-12-23
 
 - Fixed: mcpserver cancels the task a tool hands back when its call was
   cancelled meanwhile, or when the answer that names the task cannot be
