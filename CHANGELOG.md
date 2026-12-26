@@ -5,6 +5,13 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: mcpclient `WithURLQuestions()`: under `WithQuestionsAsResults`, URL
+  mode is declared too and an `http` or `https` question goes to the
+  harness, never the model: a task's stays in its state, and one in the
+  middle of a call goes to the elicitor on the call's context.
+
 ## v0.0.48 - 2026-12-23
 
 - Fixed: mcpserver also cancels the task of a call given up by a client

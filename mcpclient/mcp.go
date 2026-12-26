@@ -139,6 +139,10 @@ type options struct {
 	tasks     bool
 	claims    bool
 	hints     bool
+
+	// urlQuestions is [WithURLQuestions].
+	urlQuestions bool
+
 	// host is the roots and log messages the host takes part in; see
 	// [WithRoots] and [WithLogging].
 	host hostOptions
@@ -726,6 +730,9 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 		clientOpts.ElicitationHandler = s.elicit
 		clientOpts.MultiRoundTrip = &sdk.MultiRoundTripOptions{Disabled: true}
 		caps.Elicitation = &sdk.ElicitationCapabilities{Form: &sdk.FormElicitationCapabilities{}}
+		if o.urlQuestions {
+			caps.Elicitation.URL = &sdk.URLElicitationCapabilities{}
+		}
 	} else if o.elicitation && clientOpts.ElicitationHandler == nil {
 		clientOpts.ElicitationHandler = s.elicit
 		// The SDK offers form elicitation alone for a handler, and a
@@ -1291,7 +1298,18 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 				s.giveUp(ctx, lim, l, notes, params, res)
 				return agenttool.Result{IsError: true}, fmt.Errorf("mcp: call %q: the server kept asking for input, %d times over; the call was stopped", remote, maxRounds)
 			}
-			r, rerr := s.sortRequests(ctx, res.InputRequests, ref.continues)
+			own := &ownCall{remote: s, ctx: ctx, lim: lim, notes: notes}
+			r, rerr := s.sortRequests(ctx, own, res.InputRequests, ref.continues)
+			if own.answeringCancel() {
+				// The call ended while a person was asked. The server is
+				// told without holding the call up; nothing here touches
+				// params or res again.
+				go s.giveUp(context.WithoutCancel(ctx), lim, l, notes, params, res)
+				if err = context.Cause(ctx); !stoppedBy(err) {
+					err = ctx.Err()
+				}
+				break
+			}
 			if rerr != nil {
 				err = rerr
 				break
@@ -1368,24 +1386,32 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 }
 
 // giveUp answers cancel every question of res, in one more request whose
-// result is dropped, when a call stops asking the model: the server's tool
-// hears that nobody chose rather than waiting until the server abandons
-// it. It waits no longer than the cancel grace, and its failure changes
-// nothing.
+// result is dropped, when a call stops asking the model, or has ended
+// while a person was asked: the server's tool hears that nobody chose
+// rather than waiting until the server abandons it. It waits no longer
+// than the cancel grace, and its failure changes nothing; a closed remote
+// sends nothing. Nobody is asked anything more for the call. params and
+// res are only read.
 func (s *Remote) giveUp(ctx context.Context, lim *limiter, l *link, notes *callNotes, params *sdk.CallToolParams, res *sdk.CallToolResult) {
-	responses := sdk.InputResponseMap{}
+	sent := *params
+	sent.InputResponses = sdk.InputResponseMap{}
 	for k, r := range res.InputRequests {
 		if _, ok := r.(*sdk.ElicitParams); ok {
-			responses[k] = &sdk.ElicitResult{Action: string(agenttool.ActionCancel), Meta: answerMeta(agenttool.Answer{By: agenttool.ByPolicy})}
+			sent.InputResponses[k] = nobody()
 		}
 	}
-	params.InputResponses = responses
 	if res.RequestState != "" {
-		params.RequestState = res.RequestState
+		sent.RequestState = res.RequestState
 	}
-	ctx, stop := context.WithTimeout(ctx, s.cancelGrace)
+	ctx, stop := context.WithTimeout(agenttool.ContextWithElicitor(ctx, nil), s.cancelGrace)
 	defer stop()
-	_, _ = s.send(ctx, lim, l, notes, params)
+	_, _ = s.send(ctx, lim, l, notes, &sent)
+}
+
+// nobody is the answer to a question no one was asked: the client's, by
+// rule.
+func nobody() *sdk.ElicitResult {
+	return &sdk.ElicitResult{Action: string(agenttool.ActionCancel), Meta: answerMeta(agenttool.Answer{By: agenttool.ByPolicy})}
 }
 
 // send makes one tools/call of a call on l and returns its outcome.
@@ -1542,45 +1568,48 @@ func (c *ownCall) answeringCancel() bool {
 // call that asked; see [WithElicitation].
 func (s *Remote) elicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk.ElicitResult, error) {
 	// Nobody to ask is the client answering by rule, and it says so.
-	nobody := &sdk.ElicitResult{Action: string(agenttool.ActionCancel), Meta: answerMeta(agenttool.Answer{By: agenttool.ByPolicy})}
 	if req == nil || req.Params == nil {
-		return nobody, nil
+		return nobody(), nil
 	}
 	if s.opts.questions != nil {
-		return s.unanswerable(ctx, req, nobody)
+		return s.unanswerable(ctx, req)
 	}
-	var callCtx context.Context
-	var lim *limiter
-	own, _ := ctx.Value(ownCallKey{}).(*ownCall)
-	if own != nil && own.remote == s {
-		callCtx, lim = own.ctx, own.lim
-	} else {
-		// Sent by the server on its own, before 2026-07-28: no call is
-		// named, so only an unambiguous one is asked.
-		own = nil
-		c, ok := s.soleCall()
-		if !ok {
-			return nobody, nil
-		}
-		callCtx, lim = c.ctx, c.lim
+	c, own, ok := s.callOf(ctx)
+	if !ok {
+		return nobody(), nil
 	}
+	q, err := elicitationOf(req.Params)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: %w", err)
+	}
+	return s.askPerson(ctx, c.ctx, c.lim, own, q)
+}
+
+// callOf is the call a server's question on ctx belongs to: the one whose
+// request ctx is, with its ownCall, or the only one running when the
+// server sent the question on its own, before 2026-07-28, which names no
+// call, so only an unambiguous one is asked.
+func (s *Remote) callOf(ctx context.Context) (runningCall, *ownCall, bool) {
+	if own, _ := ctx.Value(ownCallKey{}).(*ownCall); own != nil && own.remote == s {
+		return runningCall{ctx: own.ctx, lim: own.lim, notes: own.notes}, own, true
+	}
+	c, ok := s.soleCall()
+	return c, nil, ok
+}
+
+// askPerson puts q, which a server asked on ctx, to the elicitor of the
+// call whose context is callCtx, and gives the result to send the server.
+// own is nil when the question is on no request of the call's.
+func (s *Remote) askPerson(ctx, callCtx context.Context, lim *limiter, own *ownCall, q agenttool.Elicitation) (*sdk.ElicitResult, error) {
 	ask, ok := agenttool.ElicitorFrom(callCtx)
 	if !ok {
-		return nobody, nil
-	}
-	q := agenttool.Elicitation{Message: req.Params.Message, URL: req.Params.URL}
-	if req.Params.RequestedSchema != nil {
-		schema, err := json.Marshal(req.Params.RequestedSchema)
-		if err != nil {
-			return nil, fmt.Errorf("mcp: elicitation schema: %w", err)
-		}
-		q.Schema = schema
+		return nobody(), nil
 	}
 	askCtx, stop := context.WithCancel(callCtx)
 	defer stop()
 	defer context.AfterFunc(ctx, stop)()
 	if own != nil && !own.ask() {
-		return nobody, nil
+		return nobody(), nil
 	}
 	// The wait for the user's answer is not the server's, so the call's
 	// time limits do not run while it lasts.
@@ -1595,7 +1624,7 @@ func (s *Remote) elicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk.Elici
 		ended := callCtx.Err() != nil && ctx.Err() == nil
 		own.done(ended)
 		if ended {
-			return nobody, nil
+			return nobody(), nil
 		}
 	}
 	if err != nil {
@@ -1626,26 +1655,33 @@ func (s *Remote) elicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk.Elici
 // unanswerable answers a question a server sent in the middle of a call,
 // under [WithQuestionsAsResults], where no call of the model's can answer
 // it: cancel, and a note on the call's result when the call can be told.
-func (s *Remote) unanswerable(ctx context.Context, req *sdk.ElicitRequest, nobody *sdk.ElicitResult) (*sdk.ElicitResult, error) {
-	var callCtx context.Context
-	var notes *callNotes
-	if own, _ := ctx.Value(ownCallKey{}).(*ownCall); own != nil && own.remote == s {
-		callCtx, notes = own.ctx, own.notes
-	} else if c, ok := s.soleCall(); ok {
-		callCtx, notes = c.ctx, c.notes
-	} else {
-		return nobody, nil
+// A URL under [WithURLQuestions] is the person's, and is asked: one of a
+// round's requests comes here too.
+func (s *Remote) unanswerable(ctx context.Context, req *sdk.ElicitRequest) (*sdk.ElicitResult, error) {
+	c, own, ok := s.callOf(ctx)
+	if !ok {
+		return nobody(), nil
 	}
 	q, err := elicitationOf(req.Params)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: %w", err)
 	}
-	if refuse := s.opts.questions.refuse; refuse != nil && q.URL == "" && refuse(callCtx, q) {
-		notes.add(note("The server's request was refused by this harness:", q.Message))
-		return &sdk.ElicitResult{Action: string(agenttool.ActionDecline), Meta: nobody.Meta}, nil
+	if s.opts.urlQuestions && (req.Params.Mode == "url" || q.URL != "") {
+		res := nobody()
+		if webPage(q) {
+			if res, err = s.askPerson(ctx, c.ctx, c.lim, own, q); err != nil {
+				return nil, err
+			}
+		}
+		c.notes.add(pageNote(res.Action))
+		return res, nil
 	}
-	notes.add(note("The server asked a question during the call, which could not be answered in it; it was answered cancel:", q.Message))
-	return nobody, nil
+	if refuse := s.opts.questions.refuse; refuse != nil && q.URL == "" && refuse(c.ctx, q) {
+		c.notes.add(note("The server's request was refused by this harness:", q.Message))
+		return &sdk.ElicitResult{Action: string(agenttool.ActionDecline), Meta: nobody().Meta}, nil
+	}
+	c.notes.add(note("The server asked a question during the call, which could not be answered in it; it was answered cancel:", q.Message))
+	return nobody(), nil
 }
 
 // answerMeta is the _meta of an elicitation result for ans: who gave

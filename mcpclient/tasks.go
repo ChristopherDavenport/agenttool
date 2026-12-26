@@ -866,15 +866,21 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 
 // read is the state of wt as the task reports it. Under
 // [WithQuestionsAsResults] nobody is asked a task's question: each is
-// answered cancel, and the task's message says it was asked.
+// answered cancel, and the task's message says it was asked. Under
+// [WithURLQuestions] a URL question is left to the harness.
 func (t *remoteTask) read(wt wireTask) agenttool.TaskState {
 	st := stateOf(wt)
 	if t.s.opts.questions == nil {
 		return st
 	}
+	asked := len(st.Questions) > 0
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for key, q := range st.Questions {
+		if t.s.opts.urlQuestions && webPage(q) {
+			continue
+		}
+		delete(st.Questions, key)
 		if t.declined[key] {
 			continue
 		}
@@ -883,7 +889,11 @@ func (t *remoteTask) read(wt wireTask) agenttool.TaskState {
 		}
 		t.declined[key] = true
 		if len(t.said) < maxShown {
-			t.said = append(t.said, "the server asked a question of the task, which was answered cancel: "+strconv.Quote(oneLine(q.Message, maxMessageRunes)))
+			said := "the server asked a question of the task, which was answered cancel: " + strconv.Quote(oneLine(q.Message, maxMessageRunes))
+			if t.s.opts.urlQuestions && q.URL != "" {
+				said = pageNote(string(agenttool.ActionCancel))
+			}
+			t.said = append(t.said, said)
 		}
 		go func() {
 			err := t.Answer(t.s.tasksCtx, key, agenttool.Answer{Action: agenttool.ActionCancel, By: agenttool.ByPolicy})
@@ -894,7 +904,7 @@ func (t *remoteTask) read(wt wireTask) agenttool.TaskState {
 			}
 		}()
 	}
-	if len(st.Questions) > 0 {
+	if asked && len(st.Questions) == 0 {
 		st.Status, st.Questions = agenttool.TaskWorking, nil
 	}
 	if len(t.said) > 0 {

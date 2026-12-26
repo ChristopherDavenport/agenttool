@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,17 +90,19 @@ func QuestionTTL(d time.Duration) QuestionOption {
 // what a policy approved is what is sent. A call that was asked 8 times
 // over is ended with an error.
 //
-// Only form questions are offered to the server. A URL request that comes
-// anyway is answered cancel, and one [RefuseQuestions] matches decline,
-// each noted in the result. A roots request is answered from [WithRoots]
-// and a sampling request by the host's handler in [WithClientOptions],
-// neither asking the model. A server before 2026-07-28 asks in the middle
-// of the call, which cannot be answered so: it is answered cancel and the
-// call's result says what it asked. The question of a task
-// ([agenttool.TaskState.Questions]) is answered cancel too, noted in the
-// task's message, and a resource read that needs input fails. A tool with
-// an argument of its own named [ContinueArgument] has its questions
-// answered cancel.
+// Only form questions are offered to the server, unless [WithURLQuestions]
+// offers URL ones, which go to the harness and never the model. Without it
+// a URL request that comes anyway is answered cancel, and one
+// [RefuseQuestions] matches decline, each noted in the result. A roots
+// request is answered from [WithRoots] and a sampling request by the host's
+// handler in [WithClientOptions], neither asking the model. A server before
+// 2026-07-28 asks in the middle of the call, which cannot be answered so: it
+// is answered cancel and the call's result says what it asked. The question
+// of a task ([agenttool.TaskState.Questions]) is answered cancel too, noted
+// in the task's message, but for one [WithURLQuestions] leaves to the
+// harness, and a resource read that needs input fails. A tool with an
+// argument of its own named [ContinueArgument] has its questions answered
+// cancel.
 //
 // The server's words in a result are untrusted: each of their lines is
 // marked "  | " and they are shortened.
@@ -120,6 +123,37 @@ func WithQuestionsAsResults(opts ...QuestionOption) Option {
 		o.questions = q
 		o.elicitation = true
 	}
+}
+
+// WithURLQuestions takes a server's URL questions under
+// [WithQuestionsAsResults], which alone offers forms only: the client
+// declares URL mode too, and the question goes to the harness, never the
+// model. One of a task stays in [agenttool.TaskState.Questions]. One in
+// the middle of a call goes to the [agenttool.Elicitor] on the call's
+// context, is answered cancel by [agenttool.ByPolicy] when there is none,
+// and the call's result says that a page was asked for and what was
+// answered, without the address. A URL that is not http or https is
+// answered cancel and asks nobody. A call that ends while the person is
+// asked tells the server cancel; a remote closed then sends nothing, so over
+// stateless HTTP the server's tool waits until the server gives it up. A URL
+// may come from any server, so the harness shows the person the server and
+// the whole address and opens nothing before they say yes. Without
+// [WithQuestionsAsResults] it changes nothing: [WithElicitation] offers URL
+// mode already.
+func WithURLQuestions() Option {
+	return func(o *options) { o.urlQuestions = true }
+}
+
+// webPage reports whether q asks for an http or https page to be opened.
+func webPage(q agenttool.Elicitation) bool {
+	u, err := url.Parse(q.URL)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && q.Schema == nil
+}
+
+// pageNote is what is said of a page a server asked to be opened, in none
+// of its words, so not the address.
+func pageNote(action string) string {
+	return "The server asked for a page to be opened, which is for the user and not for you; it was answered " + action + "."
 }
 
 // waiting is one question round a result was returned for.
@@ -411,9 +445,11 @@ type round struct {
 	more   int
 }
 
-// sortRequests sorts the requests of one round. mode is off for a tool
-// whose questions cannot be answered by its next call.
-func (s *Remote) sortRequests(ctx context.Context, requests sdk.InputRequestMap, mode bool) (round, error) {
+// sortRequests sorts the requests of one round, asking the person those
+// that are theirs, under own, which then says whether the call ended
+// meanwhile. mode is off for a tool whose questions cannot be answered by
+// its next call.
+func (s *Remote) sortRequests(ctx context.Context, own *ownCall, requests sdk.InputRequestMap, mode bool) (round, error) {
 	r := round{shown: map[string]agenttool.Elicitation{}, preset: sdk.InputResponseMap{}}
 	keys := make([]string, 0, len(requests))
 	for k := range requests {
@@ -431,6 +467,12 @@ func (s *Remote) sortRequests(ctx context.Context, requests sdk.InputRequestMap,
 				return r, err
 			}
 			switch {
+			case s.opts.urlQuestions && (p.Mode == "url" || q.URL != ""):
+				res, err := s.unanswerable(context.WithValue(context.WithoutCancel(ctx), ownCallKey{}, own), &sdk.ElicitRequest{Params: p})
+				if err != nil {
+					return r, err
+				}
+				r.preset[k] = res
 			case p.Mode == "url" || q.URL != "":
 				answer(k, agenttool.ActionCancel)
 				r.notes = append(r.notes, note("The server asked for a URL to be opened, which is not passed on; it was answered cancel:", q.Message))
