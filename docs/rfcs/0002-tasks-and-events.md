@@ -1042,7 +1042,10 @@ serves `tasks/get`, `tasks/update` and `tasks/cancel` from it, checks
 `Mcp-Name`, and advertises the extension to `server/discover`.
 `MissingTasksCapability` is
 the -32021 a tool that must run as a task returns to a client without
-the extension.
+the extension. The tasks live in the server's process; with
+`TasksOptions.FindTask` a host whose tasks live elsewhere finds one the
+server does not serve, after a restart say, and a handed-back task is then
+served under its own id.
 
 The binding passes every check of the official MCP conformance suite's
 ten `tasks-*` server scenarios for 2026-07-28 (44 of 44, suite
