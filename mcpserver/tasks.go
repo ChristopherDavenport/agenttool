@@ -12,12 +12,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -101,6 +104,33 @@ type TasksOptions struct {
 	// task whose output is served says so under [TaskOutputMetaKey]. Off,
 	// no output is kept and no template is served.
 	KeepOutput bool
+	// FindTask finds a task the server does not serve, by the id a client
+	// asks tasks/get, tasks/update or tasks/cancel about: one a server
+	// before this one served, or one whose TTL had passed, which is then
+	// served for another TTL. Nil, the default, and such an id is not
+	// found.
+	//
+	// An error wrapping [agenttool.ErrTaskLost] says there is no such task,
+	// as a nil task with no error does. Another error is an internal error
+	// to the client, not a lost task. A harness that resumes a task once
+	// may take an error as its loss, so a host that cannot reach the task's
+	// owner yet returns a task that goes on looking for it, and an error
+	// only when it knows. Two requests for one id may call it at the same
+	// time, and one task is served: a find must be harmless to repeat. The
+	// task must not depend on ctx, which ends with the request. A found
+	// task's Created and Updated are what its expiry is stated by: one that
+	// ended long ago and reports those times states an expiry already past,
+	// though it is kept for another TTL.
+	//
+	// Setting it also serves a task a tool hands back under its own ID
+	// instead of a fresh one, since only that can be found later. By setting
+	// it the host promises that those ids are stable and unique on this
+	// server, and that the server is for one caller: whoever is connected
+	// may reach any task it can name. A task handed back again as the same
+	// value (==) is the same served task. One whose id is empty, is not
+	// UTF-8, or is that of another task still served, a second value for
+	// the same work among them, gets a fresh id and is not found later.
+	FindTask func(ctx context.Context, id string) (agenttool.Task, error)
 }
 
 // TaskServer serves the tasks of the tools on one server.
@@ -112,9 +142,9 @@ type TaskServer struct {
 	// asked keeps the MCP form of each question a task asked, by task id
 	// and key, so a URL question keeps its elicitation id across reads
 	// and an answer is checked against what was asked.
-	asked map[string]question
-	// adopted holds the tasks tools handed back that the local store does
-	// not hold, by the id served to clients.
+	asked map[string]map[string]question
+	// adopted holds the tasks tools handed back, or FindTask found, that the
+	// local store does not hold, by the id served to clients.
 	adopted map[string]*adoptedTask
 }
 
@@ -129,8 +159,8 @@ type TaskServer struct {
 // [ImmediateResponseMetaKey]. tasks/get, tasks/update and tasks/cancel
 // are served, refused with [TasksCodeMissingCapability] for a client
 // that did not declare the extension and with -32602 for an id the
-// server does not have. The extension is advertised in the server's
-// capabilities to server/discover.
+// server does not have, nor [TasksOptions.FindTask] finds. The extension
+// is advertised in the server's capabilities to server/discover.
 //
 // A request of an older protocol is one of a client that did not declare
 // the extension, whatever it said at initialize: its tools find no
@@ -139,9 +169,10 @@ type TaskServer struct {
 // the extension.
 //
 // Tasks live in this process; any client that knows a task's id may
-// read, answer and cancel it, so ids are 128 random bits. The id is the
-// only guard on a task's output too: reading it does not require the
-// client to have declared the tasks extension.
+// read, answer and cancel it, so ids are 128 random bits, but for a tool's
+// own under [TasksOptions.FindTask]. The id is the only guard on a task's
+// output too: reading it does not require the client to have declared the
+// tasks extension.
 //
 // Experimental: the SEP's wire may change under it, and RFC 0002 is a
 // draft; the API may change in a minor version.
@@ -155,7 +186,7 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 	ts := &TaskServer{
 		opts:  o,
 		local: &agenttool.LocalTasks{TTL: o.TTL, AskThroughTask: true},
-		asked: map[string]question{},
+		asked: map[string]map[string]question{},
 
 		adopted: map[string]*adoptedTask{},
 	}
@@ -188,7 +219,9 @@ func (ts *TaskServer) outputMeta(t agenttool.Task) sdk.Meta {
 	if _, ok := outputOf(t); !ok || !ts.opts.KeepOutput {
 		return nil
 	}
-	return sdk.Meta{TaskOutputMetaKey: taskOutputPrefix + t.ID() + taskOutputSuffix}
+	// The id is one segment of the URI, whatever bytes a tool's own holds.
+	id := strings.ReplaceAll(url.QueryEscape(t.ID()), "+", "%20")
+	return sdk.Meta{TaskOutputMetaKey: taskOutputPrefix + id + taskOutputSuffix}
 }
 
 // outputOf is where the output of t, a task as the server serves it, is
@@ -211,6 +244,10 @@ func (ts *TaskServer) outputSource(_ context.Context, uri string) (BlobSource, e
 	}
 	id, ok := strings.CutSuffix(rest, taskOutputSuffix)
 	if !ok || id == "" || strings.Contains(id, "/") {
+		return nil, sdk.ResourceNotFoundError(uri)
+	}
+	id, err := url.PathUnescape(id)
+	if err != nil {
 		return nil, sdk.ResourceNotFoundError(uri)
 	}
 	t, ok := ts.served(id)
@@ -408,16 +445,17 @@ func (ts *TaskServer) expire(t agenttool.Task) {
 	time.AfterFunc(ts.opts.TTL, func() { ts.forget(t.ID()) })
 }
 
-// adoptedTask is a task a tool handed back that the server's own store does
-// not hold, served under id: always one the server made, never the tool's
-// own, which may be guessable, an upstream system's, or hold a "/". State
-// reports the task's own Created when it has one, else the time of
-// adoption, and states the server's retention as its TTL: none while the
-// server follows the task, and once it has seen the task end, or its Done
-// close, the time the task ran plus the retention, whatever its status
-// says. The time it ran is the longer of adoption to that sight, by the
-// server's clock, and Created to Updated, by the task's; a task with no
-// Updated is taken to have ended when seen.
+// adoptedTask is a task a tool handed back, or [TasksOptions.FindTask]
+// found, that the server's own store does not hold, served under id. Without
+// FindTask that is always one the server made, never the tool's own, which
+// may be guessable, an upstream system's, or hold a "/". State reports the
+// task's own Created when it has one, else the time of adoption, and states
+// the server's retention as its TTL: none while the server follows the
+// task, and once it has seen the task end, or its Done close, the time the
+// task ran plus the retention, whatever its status says. The time it ran is
+// the longer of adoption to that sight, by the server's clock, and Created
+// to Updated, by the task's; a task with no Updated is taken to have ended
+// when seen.
 type adoptedTask struct {
 	agenttool.Task
 	id  string
@@ -494,27 +532,49 @@ func sameTask(a, b agenttool.Task) bool {
 
 // adopt returns t as the server serves it: t itself when it is the task
 // the server's own store holds under its id, else a task served from the
-// adopted map under a fresh id. A task handed back twice is adopted twice.
+// adopted map, under a fresh id or, with [TasksOptions.FindTask], its own.
+// Without FindTask a task handed back twice is adopted twice.
 func (ts *TaskServer) adopt(t agenttool.Task) (agenttool.Task, error) {
-	if own, ok := ts.local.Get(t.ID()); ok && sameTask(own, t) {
+	own := t.ID()
+	local, started := ts.local.Get(own)
+	if started && sameTask(local, t) {
 		return t, nil
+	}
+	if ts.opts.FindTask != nil && !started && own != "" && utf8.ValidString(own) {
+		if a, filed := ts.file(own, t); filed || sameTask(a.Task, t) {
+			return a.serving(), nil
+		}
 	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return nil, fmt.Errorf("mcpserver: task id: %w", err)
 	}
-	id := hex.EncodeToString(b)
-	base := &adoptedTask{Task: t, id: id, at: time.Now(), ttl: ts.opts.TTL}
-	var served agenttool.Task = base
-	if ans, ok := t.(agenttool.TaskAnswerer); ok {
-		served = adoptedAnswerer{adoptedTask: base, ans: ans}
-	}
+	a, _ := ts.file(hex.EncodeToString(b), t)
+	return a.serving(), nil
+}
+
+// file adopts t under id and reports true, unless a task is adopted under id
+// already: that one is returned, and t is let be.
+func (ts *TaskServer) file(id string, t agenttool.Task) (*adoptedTask, bool) {
 	ts.mu.Lock()
-	ts.adopted[id] = base
-	ts.mu.Unlock()
+	defer ts.mu.Unlock()
+	if a, ok := ts.adopted[id]; ok {
+		return a, false
+	}
+	a := &adoptedTask{Task: t, id: id, at: time.Now(), ttl: ts.opts.TTL}
+	ts.adopted[id] = a
 	// Like a started task's, the expiry goroutine lives until the task ends.
-	go ts.expire(served)
-	return served, nil
+	go ts.expire(a.serving())
+	return a, true
+}
+
+// serving is a as the server serves it: one that takes answers when its
+// task does.
+func (a *adoptedTask) serving() agenttool.Task {
+	if ans, ok := a.Task.(agenttool.TaskAnswerer); ok {
+		return adoptedAnswerer{adoptedTask: a, ans: ans}
+	}
+	return a
 }
 
 // served is the task served under id: one the server started or one it
@@ -529,21 +589,14 @@ func (ts *TaskServer) served(id string) (agenttool.Task, bool) {
 	if !ok {
 		return nil, false
 	}
-	if ans, ok := a.Task.(agenttool.TaskAnswerer); ok {
-		return adoptedAnswerer{adoptedTask: a, ans: ans}, true
-	}
-	return a, true
+	return a.serving(), true
 }
 
 func (ts *TaskServer) forget(id string) {
 	ts.local.Forget(id)
 	ts.mu.Lock()
 	delete(ts.adopted, id)
-	for k := range ts.asked {
-		if strings.HasPrefix(k, id+"/") {
-			delete(ts.asked, k)
-		}
-	}
+	delete(ts.asked, id)
 	ts.mu.Unlock()
 }
 
@@ -722,17 +775,19 @@ func (ts *TaskServer) wire(st agenttool.TaskState, full bool) wireTask {
 // question is the MCP form of the question a task asked under key, made
 // once.
 func (ts *TaskServer) question(id, key string, q agenttool.Elicitation) (question, error) {
-	k := id + "/" + key
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	if mq, ok := ts.asked[k]; ok {
+	if mq, ok := ts.asked[id][key]; ok {
 		return mq, nil
 	}
 	mq, err := questionOf(q)
 	if err != nil {
 		return question{}, err
 	}
-	ts.asked[k] = mq
+	if ts.asked[id] == nil {
+		ts.asked[id] = map[string]question{}
+	}
+	ts.asked[id][key] = mq
 	return mq, nil
 }
 
@@ -799,19 +854,30 @@ func unknownTask(id string) error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("Failed to retrieve task: Task not found: %q", id)}
 }
 
-func (ts *TaskServer) lookup(method string, meta sdk.Meta, id string) (agenttool.Task, error) {
+func (ts *TaskServer) lookup(ctx context.Context, method string, meta sdk.Meta, id string) (agenttool.Task, error) {
 	if !takesTasks(meta) {
 		return nil, missingTasksCapability(method)
 	}
-	t, ok := ts.served(id)
-	if !ok {
+	if t, ok := ts.served(id); ok {
+		return t, nil
+	}
+	if ts.opts.FindTask == nil {
 		return nil, unknownTask(id)
 	}
-	return t, nil
+	t, err := ts.opts.FindTask(ctx, id)
+	switch {
+	case errors.Is(err, agenttool.ErrTaskLost), err == nil && t == nil:
+		return nil, unknownTask(id)
+	case err != nil:
+		// Never the error's own code, which may say the task is unknown.
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("Failed to retrieve task: %v", err)}
+	}
+	a, _ := ts.file(id, t)
+	return a.serving(), nil
 }
 
 func (ts *TaskServer) handleGet(ctx context.Context, _ *sdk.ServerSession, p *taskParams) (*taskResult, error) {
-	t, err := ts.lookup(TasksGetMethod, p.Meta, p.TaskID)
+	t, err := ts.lookup(ctx, TasksGetMethod, p.Meta, p.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -823,7 +889,7 @@ func (ts *TaskServer) handleGet(ctx context.Context, _ *sdk.ServerSession, p *ta
 }
 
 func (ts *TaskServer) handleCancel(ctx context.Context, _ *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {
-	t, err := ts.lookup(TasksCancelMethod, p.Meta, p.TaskID)
+	t, err := ts.lookup(ctx, TasksCancelMethod, p.Meta, p.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +904,7 @@ func (ts *TaskServer) handleCancel(ctx context.Context, _ *sdk.ServerSession, p 
 // its question is the work's error, as it is for a question asked
 // directly.
 func (ts *TaskServer) handleUpdate(ctx context.Context, _ *sdk.ServerSession, p *updateTaskParams) (*emptyTaskResult, error) {
-	t, err := ts.lookup(TasksUpdateMethod, p.Meta, p.TaskID)
+	t, err := ts.lookup(ctx, TasksUpdateMethod, p.Meta, p.TaskID)
 	if err != nil {
 		return nil, err
 	}
