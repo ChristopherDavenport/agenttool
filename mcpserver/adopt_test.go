@@ -285,16 +285,21 @@ func TestTaskTTLCountsFromTheEnd(t *testing.T) {
 			}
 			// Longer than the TTL: only time passing makes it so.
 			time.Sleep(time.Until(began.Add(ttl + 200*time.Millisecond)))
+			finished := time.Now()
 			finish()
 			end := taskEnd(t, res.Task)
 			if _, ok := ts.served(id); !ok {
 				t.Fatal("forgotten at its end")
 			}
-			if kept := end.Created.Add(end.TTL).Sub(end.Updated); (kept - ttl).Abs() > 100*time.Millisecond {
+			// These are wall times, which a clock set back meanwhile moves apart;
+			// counted from anything but the end it would be off by the TTL.
+			if kept := end.Created.Add(end.TTL).Sub(end.Updated); (kept - ttl).Abs() > time.Second {
 				t.Fatalf("createdAt + ttlMs is %v after the end, want %v", kept, ttl)
 			}
 			waitForgotten(t, ts, id)
-			if since := time.Since(end.Updated); since < ttl {
+			// By the test's own clock reading: end.Updated has only wall time,
+			// which may be set back meanwhile.
+			if since := time.Since(finished); since < ttl {
 				t.Fatalf("forgotten %v after its end, before the TTL", since)
 			}
 		})

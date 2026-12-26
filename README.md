@@ -204,6 +204,11 @@ does not know the answer asks whoever it works for. Only form questions
 are offered. No elicitor is asked a server's question, and a harness's own
 permission asks are unaffected.
 
+A URL question is for a person and never for a model. `WithURLQuestions()`
+takes a server's URL questions beside `WithQuestionsAsResults()`: they go to
+the harness, and the model is told only that a page was asked for and what
+was answered.
+
 ## The harness's own tools
 
 A workspace tool is built with what it acts on: a directory, a

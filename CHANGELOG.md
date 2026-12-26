@@ -7,6 +7,10 @@ versions may break the API.
 
 ## Unreleased
 
+- Added: mcpclient `WithURLQuestions()`: under `WithQuestionsAsResults`, URL
+  mode is declared too and an `http` or `https` question goes to the
+  harness, never the model: a task's stays in its state, and one in the
+  middle of a call goes to the elicitor on the call's context.
 - Added: mcpserver `TasksOptions.FindTask` finds a task the server does not
   serve, such as one a server before a restart served, so `ResumeTask`
   follows it again. Setting it also serves a task a tool hands back under
