@@ -11,6 +11,14 @@ versions may break the API.
   mode is declared too and an `http` or `https` question goes to the
   harness, never the model: a task's stays in its state, and one in the
   middle of a call goes to the elicitor on the call's context.
+- Added: mcpserver `TasksOptions.FindTask` finds a task the server does not
+  serve, such as one a server before a restart served, so `ResumeTask`
+  follows it again. Setting it also serves a task a tool hands back under
+  its own ID instead of a fresh one: the ids are then the host's to keep
+  unique and stable, and the server is for one caller. Nil, the default,
+  and nothing changes.
+- Fixed: mcpserver keeps the questions of two tasks apart whatever their
+  ids and keys hold.
 
 ## v0.0.48 - 2026-12-23
 
