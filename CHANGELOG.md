@@ -14,7 +14,8 @@ versions may break the API.
   task, a cancelled one and an event. A record not asked for is dropped: the
   `Details` are the SDK result, whose `_meta` still has it. A host that reads
   a server's record passes the option, or sees the record no more, with no
-  error. `ResultOf`, which knows no host, gives none.
+  error. The first one dropped of each namespace is logged at debug, through
+  the logger in `WithClientOptions`. `ResultOf`, which knows no host, gives none.
 - Fixed: mcpclient keeps the record of a call that hands back a task: the
   result's `Details` is a `RemoteRecord` when the server put a record beside
   the task, as it is for a plain result. It was the SDK result, so the record

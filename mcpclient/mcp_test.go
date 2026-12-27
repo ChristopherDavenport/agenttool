@@ -957,7 +957,7 @@ func TestReadOnlyCallDoesNotWait(t *testing.T) {
 // TestResultOfRecord: a record asked for becomes the Details,
 // readable by agenttool.RecordOf; anything else leaves the SDK result.
 func TestResultOfRecord(t *testing.T) {
-	taken := records{"workspace:shell": true, "a:b": true}
+	taken := records{taken: map[string]bool{"workspace:shell": true, "a:b": true}}
 	ok := &sdk.CallToolResult{
 		Content: []sdk.Content{&sdk.TextContent{Text: "ran"}},
 		Meta:    sdk.Meta{RecordMetaKey: map[string]any{"ns": "workspace:shell", "data": `{"z":1,"a":9007199254740993}`}},

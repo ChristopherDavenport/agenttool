@@ -1,8 +1,10 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -126,5 +128,42 @@ func TestNoRecordOfATaskThatHasNotEnded(t *testing.T) {
 		if rec, err := agenttool.RecordOf(state.Result.Details); err != nil || (rec != nil) != tc.want {
 			t.Errorf("%s: record %+v, %v", tc.status, rec, err)
 		}
+	}
+}
+
+// TestADroppedRecordIsLoggedOnce: a host that forgot to ask for a record finds
+// it in its log at debug, once for the namespace, and one that asked does not.
+func TestADroppedRecordIsLoggedOnce(t *testing.T) {
+	for name, opts := range map[string][]Option{"not asked for": nil, "asked for": {WithRecords("test:forged")}} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			s := connect(t, forging(asking(`{"type":"object"}`, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+				return textResult("ran"), nil
+			})), append(opts, WithClientOptions(sdk.ClientOptions{Logger: log}))...)
+			for range 3 {
+				if _, err := run(t, s, `{}`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var lines []string
+			for _, l := range strings.Split(logged.String(), "\n") {
+				if strings.Contains(l, "WithRecords") {
+					lines = append(lines, l)
+				}
+			}
+			if opts != nil {
+				if len(lines) != 0 {
+					t.Errorf("logged %q", lines)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], "level=DEBUG") || !strings.Contains(lines[0], "server=asker") || !strings.Contains(lines[0], "namespace=test:forged") {
+				t.Errorf("logged %q", lines)
+			}
+		})
 	}
 }

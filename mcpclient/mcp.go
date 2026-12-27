@@ -253,8 +253,12 @@ func (r RemoteRecord) MarshalJSON() ([]byte, error) {
 	return r.Data, nil
 }
 
-// records are the namespaces whose records are taken, nil for none.
-type records map[string]bool
+// records are the namespaces whose records are taken, none for the zero
+// value, and what is told the namespace of one that is not.
+type records struct {
+	taken   map[string]bool
+	dropped func(ns string)
+}
 
 // WithRecords takes the server's records of the namespaces ns, exact names,
 // beside its results, the ends of its tasks and its events, and may be given
@@ -262,14 +266,16 @@ type records map[string]bool
 // its session, reads back from it and acts on, and a server may send one of any
 // namespace: so a host asks each server for those it knows it to write, and no
 // other. One not asked for is dropped: the result's Details are the SDK result
-// and the event has no Record, with the _meta each came with left as it was.
+// and the event has no Record, with the _meta each came with left as it was. The
+// first of each namespace is logged at debug, through the logger of
+// [WithClientOptions] when one is set.
 func WithRecords(ns ...string) Option {
 	return func(o *options) {
-		if o.records == nil {
-			o.records = records{}
+		if o.records.taken == nil {
+			o.records.taken = map[string]bool{}
 		}
 		for _, n := range ns {
-			o.records[n] = true
+			o.records.taken[n] = true
 		}
 	}
 }
@@ -285,7 +291,13 @@ func (r records) in(meta map[string]any) (RemoteRecord, bool) {
 	m, _ := meta[RecordMetaKey].(map[string]any)
 	ns, _ := m["ns"].(string)
 	data, _ := m["data"].(string)
-	if ns == "" || !r[ns] || !json.Valid([]byte(data)) {
+	if ns == "" || !json.Valid([]byte(data)) {
+		return RemoteRecord{}, false
+	}
+	if !r.taken[ns] {
+		if r.dropped != nil {
+			r.dropped(ns)
+		}
 		return RemoteRecord{}, false
 	}
 	return RemoteRecord{NS: ns, Data: json.RawMessage(data)}, true
@@ -608,6 +620,7 @@ type Remote struct {
 	tools    []agenttool.Tool                  // listed on link
 	claims   map[string]claimEntry             // by local name, beside tools
 	progress map[string]func(agenttool.Result) // by progress token
+	dropped  map[string]bool                   // the namespaces recordDropped has logged
 
 	// attempt is the restart in flight, when there is one; see
 	// [WithReconnect]. It is under mu. reconnectTimeout bounds it, and is
@@ -717,6 +730,7 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 		opt(&o)
 	}
 	s := &Remote{opts: o, progress: make(map[string]func(agenttool.Result)), running: make(map[int64]runningCall), asking: make(map[int64]context.CancelCauseFunc), settledCh: make(chan struct{}), notified: make(chan struct{}), grace: DefaultNotificationGrace, cancelGrace: cancelGrace, reconnectTimeout: reconnectTimeout}
+	s.opts.records.dropped = s.recordDropped
 	if o.grace != nil {
 		s.grace = *o.grace
 	}
@@ -877,6 +891,31 @@ func (s *Remote) Tools() []agenttool.Tool {
 func (s *Remote) outputUnchecked(name string, err error) {
 	if l := s.opts.clientOpts.Logger; l != nil {
 		l.Warn("mcpclient: tool results not checked against its output schema", "tool", name, "err", err)
+	}
+}
+
+// maxDropped is the most namespaces of dropped records a remote logs: the
+// names are the server's.
+const maxDropped = 32
+
+// recordDropped logs, once for each namespace, that a record of the server's
+// was dropped since the host did not ask for ns ([WithRecords]).
+func (s *Remote) recordDropped(ns string) {
+	l := s.opts.clientOpts.Logger
+	if l == nil {
+		return
+	}
+	s.mu.Lock()
+	first := !s.dropped[ns] && len(s.dropped) < maxDropped
+	if first {
+		if s.dropped == nil {
+			s.dropped = map[string]bool{}
+		}
+		s.dropped[ns] = true
+	}
+	s.mu.Unlock()
+	if first {
+		l.Debug("mcpclient: a server's record was dropped: WithRecords does not name its namespace", "server", s.ServerInfo().Name, "namespace", oneLine(ns, maxMessageRunes))
 	}
 }
 
@@ -1825,7 +1864,7 @@ func (s *Remote) onProgress(p *sdk.ProgressNotificationParams) {
 // the record and the SDK result both, a failed call's too, since it is the
 // one a reader most wants to trace.
 func ResultOf(res *sdk.CallToolResult) (agenttool.Result, error) {
-	return records(nil).resultOf(res, "")
+	return records{}.resultOf(res, "")
 }
 
 // resultOf is [ResultOf], with notice, when it is not "", heading what

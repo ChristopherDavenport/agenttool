@@ -579,8 +579,10 @@ func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, er
 		}
 		return wireTask{}, nil, err
 	}
-	if rec, ok := s.opts.records.in(res.Meta); ok && res.Status == string(agenttool.TaskCancelled) {
-		res.record = &rec
+	if res.Status == string(agenttool.TaskCancelled) {
+		if rec, ok := s.opts.records.in(res.Meta); ok {
+			res.record = &rec
+		}
 	}
 	return res.wireTask, res.Meta, nil
 }
