@@ -15,7 +15,8 @@ import (
 // recordsOverMCP is the namespaces of the records a client connected with
 // opts takes of a server whose every way to send one is used: a result, a
 // failed one, one that hands back a task, that task's end, a cancelled
-// task's, and an event, polled and through a source.
+// task's, each of the two found again, and an event, polled and through a
+// source.
 func recordsOverMCP(t *testing.T, opts ...mcpclient.Option) map[string]string {
 	t.Helper()
 	details := partialRecord{Done: 2}
@@ -75,6 +76,8 @@ func recordsOverMCP(t *testing.T, opts ...mcpclient.Option) map[string]string {
 	end("a task's end", ends.Task)
 	cancelled.end(agenttool.TaskCancelled, &agenttool.Result{Details: details})
 	end("a cancelled task", cancels.Task)
+	end("a task found again", resume(t, r, ends.Task.ID()))
+	end("a cancelled task found again", resume(t, r, cancels.Task.ID()))
 
 	first, err := r.PollEvents(context.Background(), mcpclient.PollParams{Name: "said"})
 	if err != nil {
@@ -114,13 +117,72 @@ func TestARecordIsTakenOnlyWhenAskedFor(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := recordsOverMCP(t, tc.opts...)
-			if len(got) != 7 {
+			if len(got) != 9 {
 				t.Errorf("%d ways", len(got))
 			}
 			for way, rec := range got {
 				if rec != tc.want {
 					t.Errorf("%s: record %q, want %q", way, rec, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// TestARecordPassesAProxyWhichAskedForIt: tools consumed and served again send
+// on the records the proxy asked its server for, and no other, and the proxy's
+// client asks the proxy in its turn.
+func TestARecordPassesAProxyWhichAskedForIt(t *testing.T) {
+	asks := mcpclient.WithRecords("test:partial")
+	for name, tc := range map[string]struct {
+		proxy, client []mcpclient.Option
+		want          bool
+	}{
+		"both asked":       {proxy: []mcpclient.Option{asks}, client: []mcpclient.Option{asks}, want: true},
+		"the proxy alone":  {proxy: []mcpclient.Option{asks}},
+		"the client alone": {client: []mcpclient.Option{asks}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			details := partialRecord{Done: 2}
+			ended, cancelled := newFakeTask(t, "ended"), newFakeTask(t, "cancelled")
+			serve := func(tools ...agenttool.Tool) *tasksFixture {
+				srv, err := NewServer("records", "0", tools...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := AddTasks(srv, TasksOptions{PollInterval: 50 * time.Millisecond}); err != nil {
+					t.Fatal(err)
+				}
+				return &tasksFixture{srv: srv}
+			}
+			tool := func(name string, res agenttool.Result) agenttool.Tool {
+				res.Details = details
+				return agenttool.NewFunc(name, "", nil, func(context.Context, agenttool.Call) (agenttool.Result, error) { return res, nil })
+			}
+			origin := serve(tool("result", agenttool.Text("ran")), tool("ends", agenttool.Result{Task: ended}), tool("cancels", agenttool.Result{Task: cancelled}))
+			first := origin.connect(t, append(tc.proxy, mcpclient.WithTasks())...)
+			r := serve(first.Tools()...).connect(t, append(tc.client, mcpclient.WithTasks())...)
+			check := func(way string, res agenttool.Result) {
+				t.Helper()
+				if rec, err := agenttool.RecordOf(res.Details); err != nil || (rec != nil) != tc.want || rec != nil && (rec.NS != "test:partial" || string(rec.Data) != `{"done":2}`) {
+					t.Errorf("%s: record %+v, %v", way, rec, err)
+				}
+			}
+			res, err := remoteTool(t, r, "result").Execute(harnessCtx(), agenttool.Call{Args: json.RawMessage(`{}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("a result", res)
+			ends, cancels := callTask(t, r, "ends"), callTask(t, r, "cancels")
+			check("a task handed back", ends)
+			ended.end(agenttool.TaskCompleted, &agenttool.Result{Details: details})
+			cancelled.end(agenttool.TaskCancelled, &agenttool.Result{Details: details})
+			for way, task := range map[string]agenttool.Task{"a task's end": ends.Task, "a cancelled task": cancels.Task} {
+				st := taskEnd(t, task)
+				if st.Result == nil {
+					st.Result = &agenttool.Result{}
+				}
+				check(way, *st.Result)
 			}
 		})
 	}

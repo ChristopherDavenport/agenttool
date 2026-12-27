@@ -576,9 +576,12 @@ sandbox recording which container served the call, is the tool most
 likely to be behind a server, so `mcpserver` puts the `Record` of a
 `Recordable` result under one reserved `_meta` key and `mcpclient`
 makes it the `Details` on its side, where `RecordOf` reads it as it
-would in process, for a server the host asked for that namespace of
-(`WithRecords`): a server may send a record of any, and a harness acts on
-what its session holds. The call is on the context in a served tool, as under
+would in process, when the host asked that server for the record's
+namespace: `mcpclient.WithRecords("workspace:shell")`, none by default. A
+server may send a record of any namespace, and a harness acts on what its
+session holds, so a host asks each server for the records it knows it to
+write. A server that serves again the tools of another sends on the records
+it asked for itself. The call is on the context in a served tool, as under
 the executor, and a recorder a host installs with
 `ContextWithRecorder` on the context it opens the session with, the one
 it gives `server.Run` over stdio or the initialize request's over

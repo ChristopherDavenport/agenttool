@@ -154,7 +154,7 @@ func (o Options) NewServer(name, version string, tools ...agenttool.Tool) (*sdk.
 // [agenttool.Recordable] is served with its [agenttool.Record] under
 // [RecordMetaKey] in the result's _meta, the data as a JSON string so
 // it arrives byte for byte, and mcpclient makes it the Details on its
-// side, so the container that served a call or the directory it
+// side for a host that asked for its namespace, so the container that served a call or the directory it
 // spilled to reaches a session recorder through a server as it would
 // in process. A Details that says it is recordable and cannot be
 // recorded, an empty namespace or a value that does not marshal, does

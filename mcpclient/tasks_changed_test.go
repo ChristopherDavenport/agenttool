@@ -46,7 +46,7 @@ func (s *scriptedTasks) count() int {
 	return s.gets
 }
 
-func newScriptedRemote(t *testing.T, st *scriptedTasks) *Remote {
+func newScriptedRemote(t *testing.T, st *scriptedTasks, opts ...Option) *Remote {
 	t.Helper()
 	caps := &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}}
 	caps.AddExtension(TasksExtension, nil)
@@ -74,8 +74,8 @@ func newScriptedRemote(t *testing.T, st *scriptedTasks) *Remote {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f := &tasksFixture{srv: srv}
-	return f.connect(t, WithTasks())
+	f := &tasksFixture{srv: forging(srv)}
+	return f.connect(t, append(opts, WithTasks())...)
 }
 
 func wakes(t *testing.T, ch <-chan struct{}, what string) {

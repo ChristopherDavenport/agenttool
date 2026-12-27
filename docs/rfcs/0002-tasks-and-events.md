@@ -221,7 +221,7 @@ has a result, an error or questions.
 | `input_required` | waiting on answers | questions, each keyed by an id unique over the task's life |
 | `completed` | produced the call's result | result |
 | `failed` | could not produce a result | error |
-| `cancelled` | stopped because it was cancelled | |
+| `cancelled` | stopped because it was cancelled | the owner's record of the end, if it left one |
 
 ```
 working ──► input_required ──► working
@@ -977,7 +977,7 @@ trigger, names no record and is not held to it.
 | finding a task again | `TaskResumer` (`ResumeTask(ctx, started Background)`), `IsTaskResumer`, `ResumeTaskOf`, `WithTaskResumer`; `Wrap` and `Follow` forward it |
 | in-process task owner | `LocalTasks` (`Start`, `Get`, `Forget`, `AskThroughTask`, `KeepOutput`, `TTL`) |
 | lost, unreachable | `ErrTaskLost`, `ErrTaskDetached` |
-| an event, its cause | `EventOccurrence` (`Cause`) |
+| an event, its cause, its record | `EventOccurrence` (`Cause`, `Record`) |
 | a watched source, a sink | `EventSource`, `EventSink`; optional `EventPositioner` |
 | the harness's inbox | `EventSink` on the context: `ContextWithEvents`, `EventsFrom` |
 | in-process source and sink | `LocalEvents` (`Keep`) |
@@ -999,6 +999,7 @@ Tasks:
 | `Cancel` | `tasks/cancel` |
 | `Answer` | `tasks/update` `inputResponses` |
 | questions | `inputRequests` |
+| a record | RFC 0001's `RecordMetaKey` in the `_meta` of the `CreateTaskResult`, of the completed task's `result`, and, for a cancelled task, which has no result, of the `tasks/get` result; taken only for a namespace the host asked that server for, as a call's is |
 | `Done` | `notifications/tasks` on `subscriptions/listen`, else polling `tasks/get` at `pollIntervalMs` |
 | completed / failed | `result` / `error`, with the same rule |
 | `TaskResumer` | `tasks/get` with the started record's id |
@@ -1012,7 +1013,7 @@ Events:
 | Contract | MCP 2026-07-28 |
 | --- | --- |
 | a source | one event type under one subscription: `name` and `arguments` |
-| `EventOccurrence` | `{eventId, name, timestamp, data, cursor}` |
+| `EventOccurrence` | `{eventId, name, timestamp, data, cursor}`; its record under `RecordMetaKey` in the event's `_meta`, taken as a call's is |
 | `Watch(from)` | `events/poll` from `cursor` (mcpclient's `EventLoop`), or `events/stream`, or a webhook subscription |
 | `Gap` | `truncated: true` |
 | deduplication | by `eventId` within the subscription |
