@@ -1176,7 +1176,7 @@ func (s *Remote) wrap(l *link, t *sdk.Tool, def string) (agenttool.Tool, error) 
 	}
 	if s.opts.tasks {
 		opts = append(opts, agenttool.WithTaskResumer(func(ctx context.Context, started agenttool.Background) (agenttool.Task, error) {
-			return s.ResumeTask(ctx, started.ID)
+			return s.resumeTask(ctx, started)
 		}))
 	}
 	out, err := outputCheckOf(t)

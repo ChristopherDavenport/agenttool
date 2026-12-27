@@ -248,6 +248,17 @@ its owner failed.
 A terminal status never changes. Cancel is cooperative: the task may
 still complete or fail if the work ended first.
 
+**What it is about.** A task's message says where the work is now. What the
+work *is*, the command that runs, the agent and what it was sent, the owner may
+say too, in one line fixed when the task starts, so that a list of work in
+progress, a model's or a person's, says more than ids and the tool's name. It is
+a property of the handle ([The handle](#the-handle)) and not of the state,
+because a remote task's state may take a call over the network to read and this
+never does; and it is in the started record, so a reader of the record has it.
+It is the owner's text: at most 200 bytes, with nothing that does not print, and
+a harness that shows it to a model quotes it as it quotes a message. A task that
+does not say is shown by its call.
+
 **TTL.** The TTL is how long after it was created the owner keeps the
 task, none where there is no limit. It is there for a client to fetch the
 result, so it counts from the end: a running task states none, and an
@@ -285,8 +296,8 @@ it. They are what a client reads to show the call as still in motion,
 and what a resumed session reads to find the work again.
 
 - The **started record** has phase `started`, kind `task`, the task's
-  id, when it started, and, once the producer knows it, the `Ref`
-  ([Refs](#refs)). A producer that learns its ref after starting writes
+  id, when it started, what it is about, when its owner says, and, once
+  the producer knows it, the `Ref` ([Refs](#refs)). A producer that learns its ref after starting writes
   the started record again; a reader takes the latest.
 - The **ended record** has phase `ended`, kind `task`, the task's id,
   when it ended, and a reason: the terminal status, and after it what
@@ -353,8 +364,10 @@ task: `immediate` is called with the handle once the task has started.
   the values a harness knows of loses those it does not, a tool's inbox
   among them.
 - MUST write the ended record when the work ends.
+- SHOULD take what the task is about from its context, where the tool put it
+  with `ContextWithTaskAbout`, and write it in the started record.
 
-`LocalTasks` does all three. A harness whose `Start` runs the work on
+`LocalTasks` does all four. A harness whose `Start` runs the work on
 a context of its own clears only its own values that are scoped to the
 call's batch, which it knows. Work says how it is going with
 `SetTaskMessage`, and names its ref with `SetTaskRef`.
@@ -371,13 +384,14 @@ type Task interface {
 type TaskAnswerer interface { Answer(ctx, key, Answer) error }
 type TaskOutput interface { Output(ctx, since int64) (text []byte, next int64, err error) }
 type TaskNotifier interface { Changed() <-chan struct{} } // closed when the state changed since obtained
+type TaskAbout interface { About() string }               // what the work is, fixed, with no call to anyone
 ```
 
 `Done` is how a harness learns of the end, in every binding. A remote
 handle closes it from a push where the binding has one, and from polling
 at the owner's interval where it does not.
 
-`TaskAnswerer`, `TaskOutput` and `TaskNotifier` are optional properties of a handle. An
+`TaskAnswerer`, `TaskOutput`, `TaskNotifier` and `TaskAbout` are optional properties of a handle. An
 owner implements them on the handle itself: a wrapper that adds one
 hides the others, so an owner that keeps output says so with a field
 (`LocalTasks.KeepOutput`), not a wrapper.
@@ -964,7 +978,8 @@ trigger, names no record and is not held to it.
 
 | Contract | Go |
 | --- | --- |
-| task handle | `Task`; optional `TaskAnswerer`, `TaskOutput`, `TaskNotifier` |
+| task handle | `Task`; optional `TaskAnswerer`, `TaskOutput`, `TaskNotifier`, `TaskAbout` |
+| what a task is about | `ContextWithTaskAbout`, by a tool as it starts one; `AboutOf`; `Background.About` |
 | a snapshot | `TaskState`, `TaskStatus` |
 | harness consent to tasks | `Tasks` on the context: `ContextWithTasks`, `TasksFrom` |
 | a tool becoming a task | `RunAsTask`, `RunAsTaskFunc`; `Result.Task` |
@@ -1000,6 +1015,7 @@ Tasks:
 | `Answer` | `tasks/update` `inputResponses` |
 | questions | `inputRequests` |
 | a record | RFC 0001's `RecordMetaKey` in the `_meta` of the `CreateTaskResult`, of the completed task's `result`, and, for a cancelled task, which has no result, of the `tasks/get` result; taken only for a namespace the host asked that server for, as a call's is |
+| what a task is about | `_meta["io.github.christopherdavenport.agenttool/about"]` of the `CreateTaskResult` and of a `tasks/get` result; a task found again by its started record keeps what that says |
 | `Done` | `notifications/tasks` on `subscriptions/listen`, else polling `tasks/get` at `pollIntervalMs` |
 | completed / failed | `result` / `error`, with the same rule |
 | `TaskResumer` | `tasks/get` with the started record's id |
@@ -1205,7 +1221,8 @@ speaks.
 
 ## Changes proposed for 0.7
 
-The last three below, on a task's output and TTL, are implemented. The
+The last four below, on a task's output, its TTL and what it is about, are
+implemented. The
 others are not yet. The Status line moves when all of them are.
 
 - Delivery, the record: a late result is recorded as the call's late
@@ -1236,6 +1253,9 @@ others are not yet. The Status line moves when all of them are.
   creation, so a task that ran longer than its TTL was forgotten as it
   ended. `mcpserver` keeps an ended task 10 minutes by default, was an
   hour.
+- A task may say what it is about, beside where it is: `TaskAbout` on the
+  handle, `about` in the started record, a key in `_meta` over MCP. A list of
+  tasks had the tool's name, the ids and the message.
 
 ## Changes since 0.5
 

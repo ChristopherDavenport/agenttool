@@ -13,8 +13,11 @@ import (
 	"io"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // TaskStatus is where a task is in its life. The values are MCP's
@@ -126,6 +129,72 @@ type TaskAnswerer interface {
 // channel that is already closed, and State then no longer changes.
 type TaskNotifier interface {
 	Changed() <-chan struct{}
+}
+
+// TaskAbout is implemented by a [Task] that says what its work is, for
+// whoever lists work in progress: the command that runs, the agent and what
+// it was sent. It is fixed when the task starts, where [TaskState.Message]
+// says where the work is now, and the handle has it: reading it asks nobody,
+// as a remote task's State may. Read it with [AboutOf].
+type TaskAbout interface {
+	About() string
+}
+
+// maxAbout is the most bytes of what a task is about.
+const maxAbout = 200
+
+// AboutOf is what t says its work is, on one line: the first that is not
+// blank, with nothing in it that does not print, cut to 200 bytes. It is ""
+// for a task that does not say. It is the owner's text, as its message is: a
+// harness that shows it to a model quotes it.
+func AboutOf(t Task) string {
+	if a, ok := t.(TaskAbout); ok {
+		return aboutLine(a.About())
+	}
+	return ""
+}
+
+func aboutLine(s string) string {
+	for line := range strings.Lines(s) {
+		line = strings.Map(func(r rune) rune {
+			switch {
+			case unicode.IsSpace(r):
+				return ' '
+			case !unicode.IsPrint(r):
+				return -1
+			}
+			return r
+		}, line)
+		if line = strings.Join(strings.Fields(line), " "); line == "" {
+			continue
+		}
+		if len(line) > maxAbout {
+			n := maxAbout - len("…")
+			for !utf8.RuneStart(line[n]) {
+				n--
+			}
+			line = line[:n] + "…"
+		}
+		return line
+	}
+	return ""
+}
+
+type aboutKey struct{}
+
+// ContextWithTaskAbout returns ctx carrying what a task started under it is
+// about ([TaskAbout]): a tool gives the context to [RunAsTask] or
+// [Tasks].Start. The work's own context does not carry it on, so a task that
+// the work starts says its own.
+func ContextWithTaskAbout(ctx context.Context, about string) context.Context {
+	return context.WithValue(ctx, aboutKey{}, about)
+}
+
+// TaskAboutFrom is what [ContextWithTaskAbout] put on ctx, for a [Tasks] to
+// give the task it starts and write in its started record; "" for none.
+func TaskAboutFrom(ctx context.Context) string {
+	about, _ := ctx.Value(aboutKey{}).(string)
+	return aboutLine(about)
 }
 
 // TaskResumer is an optional property of a tool whose tasks can be
@@ -257,7 +326,7 @@ func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
 	if !ok {
 		return nil
 	}
-	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, Ref: ref})
+	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, About: lt.about, Ref: ref})
 }
 
 // BackgroundKindTask is the Kind of the [Background] records of a task.
@@ -390,13 +459,15 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	rec := context.WithoutCancel(ctx)
-	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now}); err != nil {
+	about := TaskAboutFrom(ctx)
+	rec := ContextWithTaskAbout(context.WithoutCancel(ctx), "")
+	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now, About: about}); err != nil {
 		return nil, fmt.Errorf("agenttool: task %s: the started record: %w", id, err)
 	}
 	wctx, cancel := context.WithCancel(rec)
 	lt := &localTask{
 		id:      id,
+		about:   about,
 		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now},
 		keep:    l.TTL,
 		cancel:  cancel,
@@ -454,6 +525,7 @@ type localTaskKey struct{}
 
 type localTask struct {
 	id      string
+	about   string
 	mu      sync.Mutex
 	state   TaskState
 	cancel  context.CancelFunc
@@ -583,6 +655,9 @@ var closedChan = func() chan struct{} {
 }()
 
 func (t *localTask) ID() string { return t.id }
+
+// About implements [TaskAbout].
+func (t *localTask) About() string { return t.about }
 
 func (t *localTask) State(context.Context) (TaskState, error) {
 	t.mu.Lock()

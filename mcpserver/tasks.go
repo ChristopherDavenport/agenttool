@@ -74,6 +74,11 @@ const TaskOutputURITemplate = "agenttool://tasks/{taskId}/output{?offset,limit}"
 // reads it; its copy is byte for byte this.
 const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
 
+// TaskAboutMetaKey is the _meta key of the same two results under which a
+// server says what a task is about ([agenttool.TaskAbout]). Absent for a task
+// that does not say. mcpclient reads it; its copy is byte for byte this.
+const TaskAboutMetaKey = "io.github.christopherdavenport.agenttool/about"
+
 // The parts of a task's output URI around its id.
 const (
 	taskOutputPrefix = "agenttool://tasks/"
@@ -212,16 +217,21 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 	return ts, nil
 }
 
-// outputMeta is the _meta that names where the output of t, a task as the
-// server serves it, is read: nil unless the server keeps output and t has
-// some to read ([outputOf]). The URI holds the id served.
-func (ts *TaskServer) outputMeta(t agenttool.Task) sdk.Meta {
-	if _, ok := outputOf(t); !ok || !ts.opts.KeepOutput {
-		return nil
+// taskMeta is the _meta that says what t, a task as the server serves it, is
+// about, when t says it, and names where its output is read, when the server
+// keeps output and t has some to read ([outputOf]). The URI holds the id
+// served.
+func (ts *TaskServer) taskMeta(t agenttool.Task) sdk.Meta {
+	meta := sdk.Meta{}
+	if about := agenttool.AboutOf(t); about != "" {
+		meta[TaskAboutMetaKey] = about
 	}
-	// The id is one segment of the URI, whatever bytes a tool's own holds.
-	id := strings.ReplaceAll(url.QueryEscape(t.ID()), "+", "%20")
-	return sdk.Meta{TaskOutputMetaKey: taskOutputPrefix + id + taskOutputSuffix}
+	if _, ok := outputOf(t); ok && ts.opts.KeepOutput {
+		// The id is one segment of the URI, whatever bytes a tool's own holds.
+		id := strings.ReplaceAll(url.QueryEscape(t.ID()), "+", "%20")
+		meta[TaskOutputMetaKey] = taskOutputPrefix + id + taskOutputSuffix
+	}
+	return meta
 }
 
 // outputOf is where the output of t, a task as the server serves it, is
@@ -476,6 +486,9 @@ func (a *adoptedTask) sawEnd() time.Time {
 
 func (a *adoptedTask) ID() string { return a.id }
 
+// About implements [agenttool.TaskAbout].
+func (a *adoptedTask) About() string { return agenttool.AboutOf(a.Task) }
+
 // behind is the task the tool handed back.
 func (a *adoptedTask) behind() agenttool.Task { return a.Task }
 
@@ -674,10 +687,11 @@ func (ts *TaskServer) created(ctx context.Context, t agenttool.Task, imm *sdk.Ca
 	for k, v := range imm.Meta {
 		meta[k] = v
 	}
-	// The output key is the server's to say: a tool's own key, if its
-	// result carries one, names nothing the server serves, so it goes.
+	// These keys are the server's to say: a tool's own, if its result
+	// carries one, says nothing of the task the server serves, so it goes.
 	delete(meta, TaskOutputMetaKey)
-	for k, v := range ts.outputMeta(t) {
+	delete(meta, TaskAboutMetaKey)
+	for k, v := range ts.taskMeta(t) {
 		meta[k] = v
 	}
 	if len(text) > 0 {
@@ -885,13 +899,10 @@ func (ts *TaskServer) handleGet(ctx context.Context, _ *sdk.ServerSession, p *ta
 	if err != nil {
 		return nil, err
 	}
-	meta := ts.outputMeta(t)
+	meta := ts.taskMeta(t)
 	if st.Status == agenttool.TaskCancelled && st.Result != nil {
 		// A cancelled task has no result on the wire: its record goes beside.
 		for k, v := range recordMeta(st.Result.Details) {
-			if meta == nil {
-				meta = sdk.Meta{}
-			}
 			meta[k] = v
 		}
 	}

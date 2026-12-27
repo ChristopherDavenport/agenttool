@@ -50,6 +50,12 @@ const ImmediateResponseMetaKey = "io.modelcontextprotocol/model-immediate-respon
 // byte this.
 const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
 
+// TaskAboutMetaKey is the _meta key of the same two results under which a
+// server says what a task is about, which the handle says too
+// ([agenttool.TaskAbout]). mcpserver writes it; its copy is byte for byte
+// this.
+const TaskAboutMetaKey = "io.github.christopherdavenport.agenttool/about"
+
 // TaskMetaKey is the _meta key under which the rewritten reply to a
 // tools/call carries the CreateTaskResult the server sent, but for its
 // _meta, which is the reply's own. It never crosses the wire: the client's
@@ -542,15 +548,27 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 // tasks. It is polled until then, with no limit of its own, and ends
 // detached when the remote closes.
 func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, error) {
+	return s.resumeTask(ctx, agenttool.Background{ID: id})
+}
+
+// resumeTask is ResumeTask for the task a started record names: what that says
+// the task is about holds, whatever the server says of it now.
+func (s *Remote) resumeTask(ctx context.Context, started agenttool.Background) (agenttool.Task, error) {
 	if !s.opts.tasks {
 		return nil, agenttool.ErrTaskLost
 	}
-	wt, meta, err := s.getTask(ctx, id)
+	wt, meta, err := s.getTask(ctx, started.ID)
 	if errors.Is(err, errNoTasksProtocol) {
 		err = fmt.Errorf("%w: %w", agenttool.ErrTaskLost, err)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if started.About != "" {
+		if meta == nil {
+			meta = sdk.Meta{}
+		}
+		meta[TaskAboutMetaKey] = started.About
 	}
 	return s.newRemoteTask(wt, meta), nil
 }
@@ -593,10 +611,11 @@ func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, er
 // the interval the server asks, never under [minTaskPoll], until it
 // ends or the remote closes.
 type remoteTask struct {
-	s    *Remote
-	id   string
-	done chan struct{}
-	kick chan struct{}
+	s     *Remote
+	id    string
+	about string
+	done  chan struct{}
+	kick  chan struct{}
 
 	mu       sync.Mutex
 	last     agenttool.TaskState
@@ -618,7 +637,8 @@ type remoteTask struct {
 // newRemoteTask is the handle on the task wt, from a result whose _meta
 // is meta: one that names its output is a [remoteOutputTask].
 func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
-	t := &remoteTask{s: s, id: wt.TaskID, done: make(chan struct{}), kick: make(chan struct{}, 1)}
+	about, _ := meta[TaskAboutMetaKey].(string)
+	t := &remoteTask{s: s, id: wt.TaskID, about: about, done: make(chan struct{}), kick: make(chan struct{}, 1)}
 	t.set(wt, true, 0)
 	// A seed that is already terminal carries no result: read it at once.
 	if agenttool.TaskStatus(wt.Status).Terminal() {
@@ -652,6 +672,7 @@ func (t *remoteOutputTask) Output(ctx context.Context, since int64) ([]byte, int
 }
 
 func (t *remoteTask) ID() string            { return t.id }
+func (t *remoteTask) About() string         { return t.about }
 func (t *remoteTask) Done() <-chan struct{} { return t.done }
 
 func (t *remoteTask) kickNow() {

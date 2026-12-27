@@ -423,7 +423,7 @@ func TestOutputURIOfAHexID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, _ := json.Marshal(ts.outputMeta(served))
+	data, _ := json.Marshal(ts.taskMeta(served))
 	if want := `{"` + TaskOutputMetaKey + `":"agenttool://tasks/` + served.ID() + `/output"}`; string(data) != want {
 		t.Errorf("meta %s, want %s", data, want)
 	}
