@@ -47,9 +47,6 @@ type Background struct {
 	ID string `json:"id,omitempty"`
 	// At is when the phase began: when the work started, or ended.
 	At time.Time `json:"at"`
-	// About is what the work is, on a started record, as its task says it
-	// ([AboutOf]); "" for work that does not say.
-	About string `json:"about,omitempty"`
 	// Reason says how the work ended, on an ended record: "exited 0",
 	// "stopped", "cancelled", "session closed". "" on a started one.
 	Reason string `json:"reason,omitempty"`

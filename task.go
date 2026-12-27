@@ -135,18 +135,24 @@ type TaskNotifier interface {
 // whoever lists work in progress: the command that runs, the agent and what
 // it was sent. It is fixed when the task starts, where [TaskState.Message]
 // says where the work is now, and the handle has it: reading it asks nobody,
-// as a remote task's State may. Read it with [AboutOf].
+// as a remote task's State may. Read it with [AboutOf]: About called directly
+// is the owner's text as it came, of any length and with anything in it.
 type TaskAbout interface {
 	About() string
 }
 
-// maxAbout is the most bytes of what a task is about.
-const maxAbout = 200
+// maxAbout is the most bytes of what a task is about, and aboutScan how much
+// of what its owner says is looked at for them.
+const (
+	maxAbout  = 200
+	aboutScan = 4 << 10
+)
 
 // AboutOf is what t says its work is, on one line: the first that is not
 // blank, with nothing in it that does not print, cut to 200 bytes. It is ""
-// for a task that does not say. It is the owner's text, as its message is: a
-// harness that shows it to a model quotes it.
+// for a task that does not say. It is the owner's text, as its message is, and
+// may hold quotes, brackets or a harness's own markers: whoever shows it among
+// other things, to a model or a person, quotes it.
 func AboutOf(t Task) string {
 	if a, ok := t.(TaskAbout); ok {
 		return aboutLine(a.About())
@@ -155,6 +161,13 @@ func AboutOf(t Task) string {
 }
 
 func aboutLine(s string) string {
+	if len(s) > aboutScan {
+		n := aboutScan
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
 	for line := range strings.Lines(s) {
 		line = strings.Map(func(r rune) rune {
 			switch {
@@ -182,19 +195,26 @@ func aboutLine(s string) string {
 
 type aboutKey struct{}
 
-// ContextWithTaskAbout returns ctx carrying what a task started under it is
-// about ([TaskAbout]): a tool gives the context to [RunAsTask] or
-// [Tasks].Start. The work's own context does not carry it on, so a task that
-// the work starts says its own.
+// ContextWithTaskAbout returns ctx carrying what the task started under it is
+// about ([TaskAbout]). A tool gives it to the one [RunAsTask] or
+// [RunAsTaskFunc] it is for, and keeps ctx for all else: whatever starts a task
+// under it says the same. The work does not get it, so a task the work starts
+// says its own.
 func ContextWithTaskAbout(ctx context.Context, about string) context.Context {
 	return context.WithValue(ctx, aboutKey{}, about)
 }
 
-// TaskAboutFrom is what [ContextWithTaskAbout] put on ctx, for a [Tasks] to
-// give the task it starts and write in its started record; "" for none.
+// TaskAboutFrom is what [ContextWithTaskAbout] put on ctx, as the tool gave it,
+// for a [Tasks] to have the task it starts say it; "" for none.
 func TaskAboutFrom(ctx context.Context) string {
 	about, _ := ctx.Value(aboutKey{}).(string)
-	return aboutLine(about)
+	return about
+}
+
+// workOf is fn without what its task is about on its context, whatever the
+// harness's Tasks is, and where there is none.
+func workOf(fn TaskFunc) TaskFunc {
+	return func(ctx context.Context) (Result, error) { return fn(ContextWithTaskAbout(ctx, "")) }
 }
 
 // TaskResumer is an optional property of a tool whose tasks can be
@@ -286,6 +306,7 @@ func TasksFrom(ctx context.Context) (Tasks, bool) {
 // one it runs fn in the call and returns its result, so the same tool
 // works under a harness that takes no tasks, only slower.
 func RunAsTask(ctx context.Context, immediate Result, fn TaskFunc) (Result, error) {
+	fn = workOf(fn)
 	ts, ok := TasksFrom(ctx)
 	if !ok {
 		return fn(ctx)
@@ -303,6 +324,7 @@ func RunAsTask(ctx context.Context, immediate Result, fn TaskFunc) (Result, erro
 // called with the handle once the task is started. Without a [Tasks] on
 // ctx it runs fn in the call and immediate is not called.
 func RunAsTaskFunc(ctx context.Context, fn TaskFunc, immediate func(Task) Result) (Result, error) {
+	fn = workOf(fn)
 	ts, ok := TasksFrom(ctx)
 	if !ok {
 		return fn(ctx)
@@ -326,7 +348,7 @@ func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
 	if !ok {
 		return nil
 	}
-	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, About: lt.about, Ref: ref})
+	return WriteRecord(lt.rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: lt.id, At: lt.state.Created, Ref: ref})
 }
 
 // BackgroundKindTask is the Kind of the [Background] records of a task.
@@ -459,15 +481,14 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	about := TaskAboutFrom(ctx)
-	rec := ContextWithTaskAbout(context.WithoutCancel(ctx), "")
-	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now, About: about}); err != nil {
+	rec := context.WithoutCancel(ContextWithTaskAbout(ctx, ""))
+	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now}); err != nil {
 		return nil, fmt.Errorf("agenttool: task %s: the started record: %w", id, err)
 	}
 	wctx, cancel := context.WithCancel(rec)
 	lt := &localTask{
 		id:      id,
-		about:   about,
+		about:   aboutLine(TaskAboutFrom(ctx)),
 		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now},
 		keep:    l.TTL,
 		cancel:  cancel,

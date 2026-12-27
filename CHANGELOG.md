@@ -10,11 +10,11 @@ versions may break the API.
 - Added: a task may say what its work is, in one line fixed when it starts, where
   `TaskState.Message` says where it is now: `TaskAbout`, an optional property of a
   `Task` that `AboutOf` reads without asking anyone. A tool says it with
-  `ContextWithTaskAbout` on the context it gives `RunAsTask`, `RunAsTaskFunc` or
-  `Tasks.Start`; `LocalTasks` keeps it and writes it in the started record, as
-  `Background.About`. mcpserver sends it in a task's `_meta`, under
-  `TaskAboutMetaKey`, and mcpclient's handle says it. A `Tasks` of your own reads
-  it with `TaskAboutFrom`.
+  `ContextWithTaskAbout` on the context it gives `RunAsTask` or `RunAsTaskFunc`,
+  and the work does not get it. `LocalTasks` keeps it, mcpserver sends it in a
+  task's `_meta`, under `TaskAboutMetaKey`, and mcpclient's handle says it. A
+  `Tasks` of your own reads it with `TaskAboutFrom`, and a wrapper of a `Task`
+  has to pass it on, as it does the other properties. It is not in the record.
 - Changed (breaking): mcpclient takes a record from a server only when the host
   asked for its namespace of that server, with the new option
   `WithRecords(ns...)`, by exact names. The default is none; it was every

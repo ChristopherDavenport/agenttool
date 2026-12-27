@@ -254,10 +254,13 @@ say too, in one line fixed when the task starts, so that a list of work in
 progress, a model's or a person's, says more than ids and the tool's name. It is
 a property of the handle ([The handle](#the-handle)) and not of the state,
 because a remote task's state may take a call over the network to read and this
-never does; and it is in the started record, so a reader of the record has it.
-It is the owner's text: at most 200 bytes, with nothing that does not print, and
-a harness that shows it to a model quotes it as it quotes a message. A task that
-does not say is shown by its call.
+never does. It is not in the record, which holds the call the task came from with
+its arguments: a second copy of part of them would be one a redaction misses. A
+reader of the record shows a task by its call, and a harness does so for a task
+that does not say. It is the owner's text: at most 200 bytes on one line, with
+nothing that does not print, but it may hold quotes, brackets or a harness's own
+markers. Whoever shows it beside other things, in a list for a person as in one
+for a model, quotes it as it quotes a message.
 
 **TTL.** The TTL is how long after it was created the owner keeps the
 task, none where there is no limit. It is there for a client to fetch the
@@ -296,8 +299,8 @@ it. They are what a client reads to show the call as still in motion,
 and what a resumed session reads to find the work again.
 
 - The **started record** has phase `started`, kind `task`, the task's
-  id, when it started, what it is about, when its owner says, and, once
-  the producer knows it, the `Ref` ([Refs](#refs)). A producer that learns its ref after starting writes
+  id, when it started, and, once the producer knows it, the `Ref`
+  ([Refs](#refs)). A producer that learns its ref after starting writes
   the started record again; a reader takes the latest.
 - The **ended record** has phase `ended`, kind `task`, the task's id,
   when it ended, and a reason: the terminal status, and after it what
@@ -364,8 +367,12 @@ task: `immediate` is called with the handle once the task has started.
   the values a harness knows of loses those it does not, a tool's inbox
   among them.
 - MUST write the ended record when the work ends.
-- SHOULD take what the task is about from its context, where the tool put it
-  with `ContextWithTaskAbout`, and write it in the started record.
+- SHOULD have the task say what it is about, which the tool put on the
+  context with `ContextWithTaskAbout`.
+
+The context the work gets MUST NOT carry what its task is about, with a
+`Tasks` or without: a task the work starts, a sub-agent's, would say its
+parent's. `RunAsTask` and `RunAsTaskFunc` see to it.
 
 `LocalTasks` does all four. A harness whose `Start` runs the work on
 a context of its own clears only its own values that are scoped to the
@@ -979,7 +986,7 @@ trigger, names no record and is not held to it.
 | Contract | Go |
 | --- | --- |
 | task handle | `Task`; optional `TaskAnswerer`, `TaskOutput`, `TaskNotifier`, `TaskAbout` |
-| what a task is about | `ContextWithTaskAbout`, by a tool as it starts one; `AboutOf`; `Background.About` |
+| what a task is about | `ContextWithTaskAbout`, by a tool as it starts one; `AboutOf` |
 | a snapshot | `TaskState`, `TaskStatus` |
 | harness consent to tasks | `Tasks` on the context: `ContextWithTasks`, `TasksFrom` |
 | a tool becoming a task | `RunAsTask`, `RunAsTaskFunc`; `Result.Task` |
@@ -1015,7 +1022,7 @@ Tasks:
 | `Answer` | `tasks/update` `inputResponses` |
 | questions | `inputRequests` |
 | a record | RFC 0001's `RecordMetaKey` in the `_meta` of the `CreateTaskResult`, of the completed task's `result`, and, for a cancelled task, which has no result, of the `tasks/get` result; taken only for a namespace the host asked that server for, as a call's is |
-| what a task is about | `_meta["io.github.christopherdavenport.agenttool/about"]` of the `CreateTaskResult` and of a `tasks/get` result; a task found again by its started record keeps what that says |
+| what a task is about | `_meta["io.github.christopherdavenport.agenttool/about"]` of the `CreateTaskResult` and of a `tasks/get` result |
 | `Done` | `notifications/tasks` on `subscriptions/listen`, else polling `tasks/get` at `pollIntervalMs` |
 | completed / failed | `result` / `error`, with the same rule |
 | `TaskResumer` | `tasks/get` with the started record's id |
@@ -1254,8 +1261,8 @@ others are not yet. The Status line moves when all of them are.
   ended. `mcpserver` keeps an ended task 10 minutes by default, was an
   hour.
 - A task may say what it is about, beside where it is: `TaskAbout` on the
-  handle, `about` in the started record, a key in `_meta` over MCP. A list of
-  tasks had the tool's name, the ids and the message.
+  handle, a key in `_meta` over MCP. A list of tasks had the tool's name, the
+  ids and the message.
 
 ## Changes since 0.5
 

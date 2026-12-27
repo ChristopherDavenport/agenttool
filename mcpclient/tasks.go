@@ -548,27 +548,15 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 // tasks. It is polled until then, with no limit of its own, and ends
 // detached when the remote closes.
 func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, error) {
-	return s.resumeTask(ctx, agenttool.Background{ID: id})
-}
-
-// resumeTask is ResumeTask for the task a started record names: what that says
-// the task is about holds, whatever the server says of it now.
-func (s *Remote) resumeTask(ctx context.Context, started agenttool.Background) (agenttool.Task, error) {
 	if !s.opts.tasks {
 		return nil, agenttool.ErrTaskLost
 	}
-	wt, meta, err := s.getTask(ctx, started.ID)
+	wt, meta, err := s.getTask(ctx, id)
 	if errors.Is(err, errNoTasksProtocol) {
 		err = fmt.Errorf("%w: %w", agenttool.ErrTaskLost, err)
 	}
 	if err != nil {
 		return nil, err
-	}
-	if started.About != "" {
-		if meta == nil {
-			meta = sdk.Meta{}
-		}
-		meta[TaskAboutMetaKey] = started.About
 	}
 	return s.newRemoteTask(wt, meta), nil
 }
@@ -638,7 +626,7 @@ type remoteTask struct {
 // is meta: one that names its output is a [remoteOutputTask].
 func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
 	about, _ := meta[TaskAboutMetaKey].(string)
-	t := &remoteTask{s: s, id: wt.TaskID, about: about, done: make(chan struct{}), kick: make(chan struct{}, 1)}
+	t := &remoteTask{s: s, id: wt.TaskID, about: agenttool.AboutOf(said{about: about}), done: make(chan struct{}), kick: make(chan struct{}, 1)}
 	t.set(wt, true, 0)
 	// A seed that is already terminal carries no result: read it at once.
 	if agenttool.TaskStatus(wt.Status).Terminal() {
@@ -670,6 +658,15 @@ func (t *remoteOutputTask) Output(ctx context.Context, since int64) ([]byte, int
 	}
 	return data, offset + int64(len(data)), nil
 }
+
+// said is what a server says a task is about, for [agenttool.AboutOf] to make a
+// line of once, as the handle is made: it may be of any length.
+type said struct {
+	agenttool.Task
+	about string
+}
+
+func (s said) About() string { return s.about }
 
 func (t *remoteTask) ID() string            { return t.id }
 func (t *remoteTask) About() string         { return t.about }

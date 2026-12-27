@@ -18,8 +18,7 @@ func (s sayingTask) About() string { return s.about }
 
 // What a task is about crosses MCP: with the call's result, before any read of
 // the task, whether it is the server's own or one a tool handed back; and with a
-// read, for a client that finds the task again, which holds to what the started
-// record says when that says it.
+// read, for a client that finds the task again.
 func TestWhatATaskIsAboutOverMCP(t *testing.T) {
 	adopted := agenttool.NewFunc("task", "", nil, func(context.Context, agenttool.Call) (agenttool.Result, error) {
 		return agenttool.Result{Task: sayingTask{newFakeTask(t, "job"), "scout: look\naround"}}, nil
@@ -51,14 +50,12 @@ func TestWhatATaskIsAboutOverMCP(t *testing.T) {
 			if got := agenttool.AboutOf(task); got != c.want {
 				t.Errorf("the handle is about %q, want %q", got, c.want)
 			}
-			for recorded, want := range map[string]string{"": c.want, "scout: the first": "scout: the first"} {
-				again, err := agenttool.ResumeTaskOf(context.Background(), remoteTool(t, r, "task"), agenttool.Background{ID: task.ID(), About: recorded})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := agenttool.AboutOf(again); got != want {
-					t.Errorf("found again by a record that says %q, it is about %q, want %q", recorded, got, want)
-				}
+			again, err := agenttool.ResumeTaskOf(context.Background(), remoteTool(t, r, "task"), agenttool.Background{ID: task.ID()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := agenttool.AboutOf(again); got != c.want {
+				t.Errorf("found again, it is about %q, want %q", got, c.want)
 			}
 		})
 	}
