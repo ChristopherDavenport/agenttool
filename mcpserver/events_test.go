@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -981,6 +982,32 @@ func TestEventsLeases(t *testing.T) {
 	h.events.Close()
 	if n := h.events.leases.leaseCount(); n != 0 {
 		t.Errorf("%d leases after Close", n)
+	}
+}
+
+// TestEventsPollsShareALease: polls of one subscription at once, as clients of
+// one principal make them, share its lease and renew it under each other. The
+// race detector is half the test.
+func TestEventsPollsShareALease(t *testing.T) {
+	h := newEventsHarness(t, nil)
+	var subs atomic.Int32
+	h.emitter("count", func(d *EventDef) {
+		d.OnSubscribe = func(context.Context, EventContext, json.RawMessage) error { subs.Add(1); return nil }
+	})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				if _, err := h.call(EventsPollMethod, `{"name":"count"}`); err != nil {
+					t.Errorf("poll: %v", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := subs.Load(); n != 1 {
+		t.Errorf("%d subscribes, want one for the one subscription", n)
 	}
 }
 

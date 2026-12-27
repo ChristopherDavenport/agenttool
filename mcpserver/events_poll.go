@@ -247,12 +247,12 @@ func (e *Events) poll(ctx context.Context, p *eventsParams) (*pollEventsResult, 
 	if ri != nil {
 		ec.Principal = ri.principal
 	}
-	l, err := e.leases.acquire(ctx, e, t, ec, args)
+	id, fresh, err := e.leases.acquire(ctx, e, t, ec, args)
 	if err != nil {
 		return nil, err
 	}
-	ec.Subscription = l.id
-	call.newLease = l.fresh
+	ec.Subscription = id
+	call.newLease = fresh
 
 	b, err := t.read(ctx, ec, args, call)
 	if err != nil {
@@ -398,15 +398,13 @@ type leaseTable struct {
 }
 
 type lease struct {
-	key     string
-	id      string
-	name    string
-	args    json.RawMessage
-	ec      EventContext
-	unsub   func(context.Context, EventContext, json.RawMessage) error
-	expires time.Time
-	// fresh is true for the first poll alone.
-	fresh      bool
+	key        string
+	id         string
+	name       string
+	args       json.RawMessage
+	ec         EventContext
+	unsub      func(context.Context, EventContext, json.RawMessage) error
+	expires    time.Time
 	terminated *EventsError
 	ready      chan struct{}
 	startErr   error
@@ -424,8 +422,10 @@ func leaseKey(principal, name string, args json.RawMessage) string {
 }
 
 // acquire finds or makes the lease for a poll, renews it, and calls
-// OnSubscribe the first time. It reaps lapsed leases first.
-func (lt *leaseTable) acquire(ctx context.Context, e *Events, t *EventType, ec EventContext, args json.RawMessage) (*lease, error) {
+// OnSubscribe the first time. It gives the lease's subscription ID, and
+// whether this poll made it: the rest of a lease is the table's, under mu. It
+// reaps lapsed leases first.
+func (lt *leaseTable) acquire(ctx context.Context, e *Events, t *EventType, ec EventContext, args json.RawMessage) (id string, fresh bool, err error) {
 	now := e.opts.Now()
 	key := leaseKey(ec.Principal, ec.Name, args)
 
@@ -452,7 +452,7 @@ func (lt *leaseTable) acquire(ctx context.Context, e *Events, t *EventType, ec E
 				terminated := l.terminated
 				lt.mu.Unlock()
 				lt.unsubscribe(e, lapsed)
-				return nil, terminated
+				return "", false, terminated
 			}
 			if !l.expires.After(now) {
 				// Lapsed, and polled again: a lease anew.
@@ -470,31 +470,28 @@ func (lt *leaseTable) acquire(ctx context.Context, e *Events, t *EventType, ec E
 		select {
 		case <-l.ready:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return "", false, ctx.Err()
 		}
 		if l.startErr != nil {
-			return nil, l.startErr
+			return "", false, l.startErr
 		}
-		c := *l
-		c.fresh = false
-		return &c, nil
+		return l.id, false, nil
 	}
 	if len(lt.byKey) >= e.opts.MaxSubscriptions {
 		lt.mu.Unlock()
 		lt.unsubscribe(e, lapsed)
-		return nil, &EventsError{Code: EventsCodeResourceExhausted, Message: "too many subscriptions", Data: map[string]any{"limit": "subscriptions", "max": e.opts.MaxSubscriptions}}
+		return "", false, &EventsError{Code: EventsCodeResourceExhausted, Message: "too many subscriptions", Data: map[string]any{"limit": "subscriptions", "max": e.opts.MaxSubscriptions}}
 	}
 	lt.seq++
 	ec.Subscription = fmt.Sprintf("poll_%d", lt.seq)
 	l = &lease{
 		key: key, id: ec.Subscription, name: ec.Name, args: args, ec: ec, unsub: t.def.OnUnsubscribe,
-		expires: now.Add(e.opts.LeaseTTL), fresh: true, ready: make(chan struct{}),
+		expires: now.Add(e.opts.LeaseTTL), ready: make(chan struct{}),
 	}
 	lt.byKey[key] = l
 	lt.mu.Unlock()
 	lt.unsubscribe(e, lapsed)
 
-	var err error
 	if t.def.OnSubscribe != nil {
 		err = t.def.OnSubscribe(ctx, ec, args)
 	}
@@ -511,11 +508,10 @@ func (lt *leaseTable) acquire(ctx context.Context, e *Events, t *EventType, ec E
 		}
 		lt.mu.Unlock()
 		close(l.ready)
-		return nil, ee
+		return "", false, ee
 	}
 	close(l.ready)
-	c := *l
-	return &c, nil
+	return l.id, true, nil
 }
 
 // unsubscribe calls the OnUnsubscribe of leases that have ended.

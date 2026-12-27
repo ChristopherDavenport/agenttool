@@ -5,6 +5,12 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: mcpserver no longer reads a subscription's lease while another poll
+  of the same subscription renews it, a data race where two clients of one
+  principal poll the same event.
+
 ## v0.0.49 - 2026-12-26
 
 - Added: mcpclient `WithURLQuestions()`: under `WithQuestionsAsResults`, URL
