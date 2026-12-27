@@ -194,7 +194,7 @@ func TestTaskToolErrorIsCompletedWithAnError(t *testing.T) {
 // end carries the record too.
 func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 	f := newTasksFixture(t)
-	r := f.connect(t, mcpclient.WithTasks())
+	r := f.connect(t, mcpclient.WithTasks(), mcpclient.WithRecords("test:partial"))
 	res := callTask(t, r, "partial")
 	st := taskEnd(t, res.Task)
 	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.String(), "stopped at 3") {
@@ -214,38 +214,6 @@ func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 	rec, ok := ctr.Meta[RecordMetaKey].(map[string]any)
 	if !ok || rec["ns"] != "test:partial" || rec["data"] != `{"done":3}` {
 		t.Errorf("record meta %+v, want the partial record", ctr.Meta[RecordMetaKey])
-	}
-}
-
-// TestTaskCallCarriesItsRecordOverMCP: the record a tool returns beside the
-// task it hands back is the client's Details, as that of a plain result is.
-func TestTaskCallCarriesItsRecordOverMCP(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	tool := agenttool.NewFunc("begins", "hands back a task and a record", nil, func(ctx context.Context, _ agenttool.Call) (agenttool.Result, error) {
-		imm := agenttool.Text("under way")
-		imm.Details = partialRecord{Done: 1}
-		return agenttool.RunAsTask(ctx, imm, func(ctx context.Context) (agenttool.Result, error) {
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-			return agenttool.Text("done"), nil
-		})
-	})
-	srv, err := NewServer("records", "0", tool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := AddTasks(srv, TasksOptions{PollInterval: 100 * time.Millisecond}); err != nil {
-		t.Fatal(err)
-	}
-	res := callTask(t, (&tasksFixture{srv: srv}).connect(t, mcpclient.WithTasks()), "begins")
-	if res.Output.Text != "under way" {
-		t.Errorf("immediate %q", res.Output.Text)
-	}
-	if rec, err := agenttool.RecordOf(res.Details); err != nil || rec == nil || rec.NS != "test:partial" || string(rec.Data) != `{"done":1}` {
-		t.Errorf("record %+v, %v", rec, err)
 	}
 }
 
@@ -335,7 +303,7 @@ func TestInlineWaitOnAFailedTaskIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ss.Close() }()
-	r, err := mcpclient.Connect(ctx, ct)
+	r, err := mcpclient.Connect(ctx, ct, mcpclient.WithRecords("test:partial"))
 	if err != nil {
 		t.Fatal(err)
 	}

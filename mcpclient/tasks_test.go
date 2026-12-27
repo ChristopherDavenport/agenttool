@@ -140,7 +140,7 @@ func failingToolCall(t *testing.T, ctx context.Context) (agenttool.Result, error
 				Meta:    sdk.Meta{RecordMetaKey: map[string]any{"ns": "test:partial", "data": `{"done":3}`}},
 			}, nil
 		})
-	r := (&tasksFixture{srv: srv}).connect(t, WithTasks())
+	r := (&tasksFixture{srv: srv}).connect(t, WithTasks(), WithRecords("test:partial"))
 	for _, tl := range r.Tools() {
 		if tl.Name() == "fail" {
 			return tl.Execute(ctx, agenttool.Call{ID: "c1", Args: json.RawMessage(`{}`)})
@@ -476,19 +476,19 @@ func TestTasksMcpNameOverStatelessHTTP(t *testing.T) {
 }
 
 func TestTasksStateOf(t *testing.T) {
-	failed := stateOf(wireTask{TaskID: "a", Status: "failed", StatusMessage: "boom", Error: json.RawMessage(`{"code":-32603,"message":"internal"}`)})
+	failed := records(nil).stateOf(wireTask{TaskID: "a", Status: "failed", StatusMessage: "boom", Error: json.RawMessage(`{"code":-32603,"message":"internal"}`)})
 	var te *TaskError
 	if failed.Status != agenttool.TaskFailed || !errors.As(failed.Err, &te) || te.Code != -32603 {
 		t.Fatalf("failed %+v", failed)
 	}
-	asked := stateOf(wireTask{TaskID: "b", Status: "input_required", InputRequests: map[string]json.RawMessage{
+	asked := records(nil).stateOf(wireTask{TaskID: "b", Status: "input_required", InputRequests: map[string]json.RawMessage{
 		"k1": json.RawMessage(`{"method":"elicitation/create","params":{"mode":"form","message":"name?","requestedSchema":{"type":"object","properties":{"n":{"type":"string"}}}}}`),
 		"k2": json.RawMessage(`{"method":"sampling/createMessage","params":{}}`),
 	}})
 	if asked.Status != agenttool.TaskInputRequired || len(asked.Questions) != 1 || asked.Questions["k1"].Message != "name?" || len(asked.Questions["k1"].Schema) == 0 {
 		t.Fatalf("input required %+v", asked)
 	}
-	errRes := stateOf(wireTask{TaskID: "c", Status: "completed", Result: json.RawMessage(`{"content":[{"type":"text","text":"no"}],"isError":true}`)})
+	errRes := records(nil).stateOf(wireTask{TaskID: "c", Status: "completed", Result: json.RawMessage(`{"content":[{"type":"text","text":"no"}],"isError":true}`)})
 	if errRes.Status != agenttool.TaskCompleted || errRes.Result == nil || errRes.Result.Output.Text != "Error: no" {
 		t.Fatalf("tool error %+v", errRes)
 	}
@@ -507,7 +507,7 @@ func TestStateOfMarksAnErrorResult(t *testing.T) {
 		{"success", `{"content":[{"type":"text","text":"fine"}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := stateOf(wireTask{TaskID: "t1", Status: "completed", Result: json.RawMessage(tc.result)})
+			st := records(nil).stateOf(wireTask{TaskID: "t1", Status: "completed", Result: json.RawMessage(tc.result)})
 			if st.Status != agenttool.TaskCompleted || st.Result == nil {
 				t.Fatalf("state %+v", st)
 			}

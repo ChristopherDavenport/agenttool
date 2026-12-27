@@ -7,6 +7,14 @@ versions may break the API.
 
 ## Unreleased
 
+- Changed (breaking): mcpclient takes a record from a server only when the host
+  asked for its namespace of that server, with the new option
+  `WithRecords(ns...)`, by exact names. The default is none; it was every
+  namespace of every server. It holds for a result, a failed one, the end of a
+  task, a cancelled one and an event. A record not asked for is dropped: the
+  `Details` are the SDK result, whose `_meta` still has it. A host that reads
+  a server's record passes the option, or sees the record no more, with no
+  error. `ResultOf`, which knows no host, gives none.
 - Fixed: mcpclient keeps the record of a call that hands back a task: the
   result's `Details` is a `RemoteRecord` when the server put a record beside
   the task, as it is for a plain result. It was the SDK result, so the record
@@ -16,9 +24,8 @@ versions may break the API.
   in the `_meta` of `tasks/get`, and mcpclient gives it back the same way.
 - Added: `EventOccurrence.Record`, the emitter's record of an event for the
   harness's recorder, which no event item holds and no model reads. mcpclient's
-  `EventSource` fills it from a record under `RecordMetaKey` in the event's
-  `_meta`, which mcpclient's `EventOccurrence.Record` reads for a host that
-  polls itself.
+  `EventSource` fills it, and a poll's `EventOccurrence.Record`, from a record
+  under `RecordMetaKey` in the event's `_meta`.
 
 ## v0.0.50 - 2026-12-26
 

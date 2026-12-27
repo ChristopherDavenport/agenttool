@@ -954,14 +954,15 @@ func TestReadOnlyCallDoesNotWait(t *testing.T) {
 	}
 }
 
-// TestResultOfRecord: a record under RecordMetaKey becomes the Details,
+// TestResultOfRecord: a record asked for becomes the Details,
 // readable by agenttool.RecordOf; anything else leaves the SDK result.
 func TestResultOfRecord(t *testing.T) {
+	taken := records{"workspace:shell": true, "a:b": true}
 	ok := &sdk.CallToolResult{
 		Content: []sdk.Content{&sdk.TextContent{Text: "ran"}},
 		Meta:    sdk.Meta{RecordMetaKey: map[string]any{"ns": "workspace:shell", "data": `{"z":1,"a":9007199254740993}`}},
 	}
-	res, err := ResultOf(ok)
+	res, err := taken.resultOf(ok, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,7 +976,7 @@ func TestResultOfRecord(t *testing.T) {
 	}
 
 	failed := &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: "boom"}}, Meta: ok.Meta}
-	res, err = ResultOf(failed)
+	res, err = taken.resultOf(failed, "")
 	if err == nil || err.Error() != "boom" {
 		t.Fatalf("err = %v", err)
 	}
@@ -985,6 +986,7 @@ func TestResultOfRecord(t *testing.T) {
 
 	for name, meta := range map[string]sdk.Meta{
 		"none":          nil,
+		"not asked for": {RecordMetaKey: map[string]any{"ns": "workspace", "data": `1`}},
 		"other key":     {"x": 1},
 		"not an object": {RecordMetaKey: "nope"},
 		"no namespace":  {RecordMetaKey: map[string]any{"data": `1`}},
@@ -992,7 +994,7 @@ func TestResultOfRecord(t *testing.T) {
 		"data not text": {RecordMetaKey: map[string]any{"ns": "a:b", "data": map[string]any{"x": 1}}},
 		"server error":  {RecordMetaKey: map[string]any{"error": "agenttool: record x: empty namespace"}},
 	} {
-		res, err := ResultOf(&sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "t"}}, Meta: meta})
+		res, err := taken.resultOf(&sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "t"}}, Meta: meta}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

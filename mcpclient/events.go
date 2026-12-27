@@ -180,17 +180,10 @@ type EventOccurrence struct {
 	Timestamp time.Time
 	Data      json.RawMessage
 	Meta      map[string]any
-}
-
-// Record is the record the server put under [RecordMetaKey] in the event's
-// _meta, nil for none: what an [agenttool.EventOccurrence] made of the event
-// carries as its Record, as [Remote.EventSource]'s does.
-func (e EventOccurrence) Record() *agenttool.Record {
-	rec, ok := recordIn(e.Meta)
-	if !ok {
-		return nil
-	}
-	return &agenttool.Record{NS: rec.NS, Data: rec.Data}
+	// Record is the record under [RecordMetaKey] in Meta, of a namespace the
+	// host asked for ([WithRecords]), nil for none. A webhook's event, which
+	// is of no [Remote], has none.
+	Record *agenttool.Record
 }
 
 // PollParams are what one poll asks for.
@@ -393,7 +386,11 @@ func (s *Remote) pollOnce(ctx context.Context, cs *sdk.ClientSession, p PollPara
 	out := &PollResult{Cursor: res.Cursor, Truncated: res.Truncated, HasMore: res.HasMore, NextPoll: time.Duration(res.NextPollMs) * time.Millisecond}
 	for _, w := range res.Events {
 		ts, _ := time.Parse(time.RFC3339Nano, w.Timestamp)
-		out.Events = append(out.Events, EventOccurrence{EventID: w.EventID, Name: w.Name, Timestamp: ts, Data: w.Data, Meta: w.Meta})
+		ev := EventOccurrence{EventID: w.EventID, Name: w.Name, Timestamp: ts, Data: w.Data, Meta: w.Meta}
+		if rec, ok := s.opts.records.in(w.Meta); ok {
+			ev.Record = &agenttool.Record{NS: rec.NS, Data: rec.Data}
+		}
+		out.Events = append(out.Events, ev)
 	}
 	return out, nil
 }

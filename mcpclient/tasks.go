@@ -526,10 +526,7 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 		}
 	}
 	out := agenttool.Text(text)
-	out.Details = res
-	if rec, ok := recordFrom(res); ok {
-		out.Details = rec
-	}
+	out.Details = s.opts.records.details(res)
 	out.Task = s.newRemoteTask(wt, res.Meta)
 	return out
 }
@@ -582,7 +579,7 @@ func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, er
 		}
 		return wireTask{}, nil, err
 	}
-	if rec, ok := recordIn(res.Meta); ok && res.Status == string(agenttool.TaskCancelled) {
+	if rec, ok := s.opts.records.in(res.Meta); ok && res.Status == string(agenttool.TaskCancelled) {
 		res.record = &rec
 	}
 	return res.wireTask, res.Meta, nil
@@ -879,7 +876,7 @@ func (t *remoteTask) State(ctx context.Context) (agenttool.TaskState, error) {
 // answered cancel, and the task's message says it was asked. Under
 // [WithURLQuestions] a URL question is left to the harness.
 func (t *remoteTask) read(wt wireTask) agenttool.TaskState {
-	st := stateOf(wt)
+	st := t.s.opts.records.stateOf(wt)
 	if t.s.opts.questions == nil {
 		return st
 	}
@@ -951,7 +948,7 @@ func (t *remoteTask) Answer(ctx context.Context, key string, a agenttool.Answer)
 }
 
 // stateOf maps a task as the server sent it.
-func stateOf(wt wireTask) agenttool.TaskState {
+func (rs records) stateOf(wt wireTask) agenttool.TaskState {
 	st := agenttool.TaskState{ID: wt.TaskID, Status: agenttool.TaskStatus(wt.Status), Message: wt.StatusMessage}
 	st.Created, _ = time.Parse(time.RFC3339Nano, wt.CreatedAt)
 	st.Updated, _ = time.Parse(time.RFC3339Nano, wt.LastUpdatedAt)
@@ -968,7 +965,7 @@ func stateOf(wt wireTask) agenttool.TaskState {
 			st.Status, st.Err = agenttool.TaskFailed, fmt.Errorf("mcp: task %s: result: %w", wt.TaskID, err)
 			break
 		}
-		r, err := ResultOf(&ctr)
+		r, err := rs.resultOf(&ctr, "")
 		if err != nil {
 			// A tool error is a completed task whose result is the error, and
 			// whose Err is that error, as the work's own task says it.

@@ -17,8 +17,8 @@ import (
 // Cursors and OnGap are not used, since the harness keeps the cursor and
 // the sink is told of a gap, with no cursor: the poll's cursor comes
 // with its last event, or as a position, so it is never kept past an
-// event the sink has not been handed. A record a server put under
-// [RecordMetaKey] in an event's _meta is the occurrence's Record.
+// event the sink has not been handed. An event's record, of a
+// namespace the host asked for ([WithRecords]), is the occurrence's.
 //
 // Each event of a poll goes to the sink in order, the last carrying the
 // poll's cursor and the others none, since the server says no position
@@ -75,7 +75,7 @@ func (rs *remoteSource) Watch(ctx context.Context, from string, sink agenttool.E
 		}
 		cursor = after
 		for i, ev := range evs {
-			occ := agenttool.EventOccurrence{ID: ev.EventID, Name: ev.Name, Time: ev.Timestamp, Data: ev.Data, Record: ev.Record()}
+			occ := agenttool.EventOccurrence{ID: ev.EventID, Name: ev.Name, Time: ev.Timestamp, Data: ev.Data, Record: ev.Record}
 			if i == len(evs)-1 && after != nil {
 				occ.Cursor = *after
 			}
