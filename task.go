@@ -60,7 +60,9 @@ type TaskState struct {
 	// the task's life: [LocalTasks] states none while a task runs and,
 	// once it has ended, the time it ran plus the time it is kept.
 	TTL time.Duration
-	// Result is the call's result, on a completed task only.
+	// Result is the call's result, on a completed task. On a cancelled one
+	// it is nil, or holds in its Details alone the owner's record of the end
+	// ([Recordable]).
 	Result *Result
 	// Err is, for a failed task, why it failed; for a completed task, the
 	// error its work returned beside its error result, nil when the work

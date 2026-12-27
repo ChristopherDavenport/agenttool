@@ -11,6 +11,14 @@ versions may break the API.
   result's `Details` is a `RemoteRecord` when the server put a record beside
   the task, as it is for a plain result. It was the SDK result, so the record
   was lost. A result with no record is as before.
+- Added: a cancelled task may carry a record: a `TaskState` that is cancelled
+  and has a `Result` whose `Details` are recordable is served with the record
+  in the `_meta` of `tasks/get`, and mcpclient gives it back the same way.
+- Added: `EventOccurrence.Record`, the emitter's record of an event for the
+  harness's recorder, which no event item holds and no model reads. mcpclient's
+  `EventSource` fills it from a record under `RecordMetaKey` in the event's
+  `_meta`, which mcpclient's `EventOccurrence.Record` reads for a host that
+  polls itself.
 
 ## v0.0.50 - 2026-12-26
 

@@ -152,6 +152,9 @@ type wireTask struct {
 	Result         json.RawMessage            `json:"result,omitempty"`
 	Error          json.RawMessage            `json:"error,omitempty"`
 	InputRequests  map[string]json.RawMessage `json:"inputRequests,omitempty"`
+	// record is the one in the _meta of a cancelled task's reading, which has
+	// no result to hold it.
+	record *RemoteRecord
 }
 
 type taskResult struct {
@@ -579,6 +582,9 @@ func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, er
 		}
 		return wireTask{}, nil, err
 	}
+	if rec, ok := recordIn(res.Meta); ok && res.Status == string(agenttool.TaskCancelled) {
+		res.record = &rec
+	}
 	return res.wireTask, res.Meta, nil
 }
 
@@ -972,6 +978,10 @@ func stateOf(wt wireTask) agenttool.TaskState {
 			st.Err = err
 		}
 		st.Result = &r
+	case agenttool.TaskCancelled:
+		if wt.record != nil {
+			st.Result = &agenttool.Result{Details: *wt.record}
+		}
 	case agenttool.TaskFailed:
 		te := &TaskError{Message: wt.StatusMessage}
 		if len(wt.Error) > 0 {

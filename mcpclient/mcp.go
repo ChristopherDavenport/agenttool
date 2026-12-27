@@ -257,7 +257,16 @@ func (r RemoteRecord) MarshalJSON() ([]byte, error) {
 // instead of a record, is no record: the SDK result stands as Details,
 // its _meta intact for a subscriber that wants to know why.
 func recordFrom(res *sdk.CallToolResult) (RemoteRecord, bool) {
-	raw, ok := res.Meta[RecordMetaKey]
+	rec, ok := recordIn(res.Meta)
+	if ok {
+		rec.Result = res
+	}
+	return rec, ok
+}
+
+// recordIn is the record in meta, with no result.
+func recordIn(meta map[string]any) (RemoteRecord, bool) {
+	raw, ok := meta[RecordMetaKey]
 	if !ok {
 		return RemoteRecord{}, false
 	}
@@ -270,7 +279,7 @@ func recordFrom(res *sdk.CallToolResult) (RemoteRecord, bool) {
 	if ns == "" || !json.Valid([]byte(data)) {
 		return RemoteRecord{}, false
 	}
-	return RemoteRecord{NS: ns, Data: json.RawMessage(data), Result: res}, true
+	return RemoteRecord{NS: ns, Data: json.RawMessage(data)}, true
 }
 
 // octetStream is the media type for bytes of unknown type.

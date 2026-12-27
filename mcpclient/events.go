@@ -17,6 +17,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ChristopherDavenport/agenttool"
 )
 
 // EventsExtension is the extension id under which a server that serves
@@ -178,6 +180,17 @@ type EventOccurrence struct {
 	Timestamp time.Time
 	Data      json.RawMessage
 	Meta      map[string]any
+}
+
+// Record is the record the server put under [RecordMetaKey] in the event's
+// _meta, nil for none: what an [agenttool.EventOccurrence] made of the event
+// carries as its Record, as [Remote.EventSource]'s does.
+func (e EventOccurrence) Record() *agenttool.Record {
+	rec, ok := recordIn(e.Meta)
+	if !ok {
+		return nil
+	}
+	return &agenttool.Record{NS: rec.NS, Data: rec.Data}
 }
 
 // PollParams are what one poll asks for.

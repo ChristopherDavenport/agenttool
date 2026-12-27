@@ -885,7 +885,17 @@ func (ts *TaskServer) handleGet(ctx context.Context, _ *sdk.ServerSession, p *ta
 	if err != nil {
 		return nil, err
 	}
-	return &taskResult{ResultBase: sdk.ResultBase{Meta: ts.outputMeta(t)}, ResultType: "complete", wireTask: ts.wire(st, true)}, nil
+	meta := ts.outputMeta(t)
+	if st.Status == agenttool.TaskCancelled && st.Result != nil {
+		// A cancelled task has no result on the wire: its record goes beside.
+		for k, v := range recordMeta(st.Result.Details) {
+			if meta == nil {
+				meta = sdk.Meta{}
+			}
+			meta[k] = v
+		}
+	}
+	return &taskResult{ResultBase: sdk.ResultBase{Meta: meta}, ResultType: "complete", wireTask: ts.wire(st, true)}, nil
 }
 
 func (ts *TaskServer) handleCancel(ctx context.Context, _ *sdk.ServerSession, p *taskParams) (*emptyTaskResult, error) {
