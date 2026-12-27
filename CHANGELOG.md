@@ -19,6 +19,9 @@ versions may break the API.
   result's `Details` is a `RemoteRecord` when the server put a record beside
   the task, as it is for a plain result. It was the SDK result, so the record
   was lost. A result with no record is as before.
+- Fixed: a question of a `LocalTasks` task is out of its state when `Answer`
+  returns. It went when the work next ran, so a reader that answered and read
+  the task at once, over `tasks/get` too, could find the question again.
 - Added: a cancelled task may carry a record: a `TaskState` that is cancelled
   and has a `Result` whose `Details` are recordable is served with the record
   in the `_meta` of `tasks/get`, and mcpclient gives it back the same way.

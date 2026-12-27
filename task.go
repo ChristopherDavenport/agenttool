@@ -656,12 +656,6 @@ func (t *localTask) ask(ctx context.Context, q Elicitation) (Answer, error) {
 		s.Questions[key] = q
 		s.Status = TaskInputRequired
 	})
-	defer t.update(func(s *TaskState) {
-		delete(s.Questions, key)
-		if len(s.Questions) == 0 {
-			s.Status = TaskWorking
-		}
-	})
 	select {
 	case a := <-ch:
 		return a, nil
@@ -669,17 +663,31 @@ func (t *localTask) ask(ctx context.Context, q Elicitation) (Answer, error) {
 		t.mu.Lock()
 		delete(t.waiting, key)
 		t.mu.Unlock()
+		t.settle(key)
 		return Answer{Action: ActionCancel}, ctx.Err()
 	}
 }
 
-// Answer implements [TaskAnswerer].
+// settle takes the question key out of the task's state.
+func (t *localTask) settle(key string) {
+	t.update(func(s *TaskState) {
+		delete(s.Questions, key)
+		if len(s.Questions) == 0 {
+			s.Status = TaskWorking
+		}
+	})
+}
+
+// Answer implements [TaskAnswerer]. The question is out of the state when it
+// returns, not when the work next runs: who reads the task after answering
+// would find the question again, and answer or ask it twice.
 func (t *localTask) Answer(_ context.Context, key string, a Answer) error {
 	t.mu.Lock()
 	ch, ok := t.waiting[key]
 	delete(t.waiting, key)
 	t.mu.Unlock()
 	if ok {
+		t.settle(key)
 		ch <- a
 	}
 	return nil
