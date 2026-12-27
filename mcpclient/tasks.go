@@ -512,7 +512,8 @@ func (s *Remote) markNoTasks(ctx context.Context, params *sdk.CallToolParams) {
 
 // taskCallResult is the result of a call the server answered with a task,
 // which only a call whose caller takes tasks is: the immediate response and
-// the handle.
+// the handle, with the record the server put beside them as its Details, as a
+// plain result has it.
 func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string) agenttool.Result {
 	text := imm
 	if text == "" {
@@ -523,6 +524,9 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 	}
 	out := agenttool.Text(text)
 	out.Details = res
+	if rec, ok := recordFrom(res); ok {
+		out.Details = rec
+	}
 	out.Task = s.newRemoteTask(wt, res.Meta)
 	return out
 }

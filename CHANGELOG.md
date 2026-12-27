@@ -5,6 +5,13 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: mcpclient keeps the record of a call that hands back a task: the
+  result's `Details` is a `RemoteRecord` when the server put a record beside
+  the task, as it is for a plain result. It was the SDK result, so the record
+  was lost. A result with no record is as before.
+
 ## v0.0.50 - 2026-12-26
 
 - Fixed: mcpserver no longer reads a subscription's lease while another poll
