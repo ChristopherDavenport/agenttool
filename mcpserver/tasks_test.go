@@ -194,7 +194,7 @@ func TestTaskToolErrorIsCompletedWithAnError(t *testing.T) {
 // end carries the record too.
 func TestTaskErrorWithItsRecordOverMCP(t *testing.T) {
 	f := newTasksFixture(t)
-	r := f.connect(t, mcpclient.WithTasks())
+	r := f.connect(t, mcpclient.WithTasks(), mcpclient.WithRecords("test:partial"))
 	res := callTask(t, r, "partial")
 	st := taskEnd(t, res.Task)
 	if st.Status != agenttool.TaskCompleted || st.Result == nil || !strings.Contains(st.Result.Output.String(), "stopped at 3") {
@@ -303,7 +303,7 @@ func TestInlineWaitOnAFailedTaskIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ss.Close() }()
-	r, err := mcpclient.Connect(ctx, ct)
+	r, err := mcpclient.Connect(ctx, ct, mcpclient.WithRecords("test:partial"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,10 +17,11 @@
 // are the server's word, so a policy may read them and must not trust
 // them alone. Its open-world hint, true or absent, is also its
 // [agenttool.Flow]: untrusted content, and a call that sends, which only
-// a server whose claims the host takes can say otherwise. A record a served tool returned with its result, under
-// [RecordMetaKey] in the result's _meta, becomes the local Details as a
-// [RemoteRecord], so [agenttool.RecordOf] reads it here as it would in
-// process.
+// a server whose claims the host takes can say otherwise. A record a served
+// tool returned with its result, under [RecordMetaKey] in the result's _meta,
+// becomes the local Details as a [RemoteRecord], so [agenttool.RecordOf] reads
+// it here as it would in process, when the host asked for its namespace of this
+// server ([WithRecords]).
 //
 // A server that serves its tools with mcpserver says more than MCP has
 // fields for. Each listed tool's _meta under [ToolMetaKey] says whether
@@ -139,6 +140,8 @@ type options struct {
 	tasks     bool
 	claims    bool
 	hints     bool
+	// records are the namespaces [WithRecords] names.
+	records records
 
 	// urlQuestions is [WithURLQuestions].
 	urlQuestions bool
@@ -167,7 +170,8 @@ type options struct {
 // RecordMetaKey is the _meta key under which a served tool's record
 // crosses MCP. mcpserver puts the [agenttool.Record] of a result's
 // Details there as {"ns": …, "data": …}, the data as a JSON string so
-// it arrives byte for byte, and [ResultOf] makes it the local Details
+// it arrives byte for byte, and a [Remote] whose host asked for the
+// namespace ([WithRecords]) makes it the local Details
 // as a [RemoteRecord], so a recorder on this side writes it under the
 // tool's own namespace as it would have in process. MCP reserves _meta
 // for exactly this, in the reverse-DNS form the key takes, and a
@@ -249,28 +253,63 @@ func (r RemoteRecord) MarshalJSON() ([]byte, error) {
 	return r.Data, nil
 }
 
-// recordFrom reads the record a server put in a result's _meta. The
-// data travels as a JSON string, because the SDK decodes _meta into
-// map[string]any and a record decoded that way would come back with
-// its keys sorted and any integer past 2^53 rounded. A missing or
-// malformed entry, and an entry carrying the server's record error
-// instead of a record, is no record: the SDK result stands as Details,
-// its _meta intact for a subscriber that wants to know why.
-func recordFrom(res *sdk.CallToolResult) (RemoteRecord, bool) {
-	raw, ok := res.Meta[RecordMetaKey]
-	if !ok {
-		return RemoteRecord{}, false
+// records are the namespaces whose records are taken, none for the zero
+// value, and what is told the namespace of one that is not.
+type records struct {
+	taken   map[string]bool
+	dropped func(ns string)
+}
+
+// WithRecords takes the server's records of the namespaces ns, exact names,
+// beside its results, the ends of its tasks and its events, and may be given
+// more than once. The default is none. A record is what a harness writes into
+// its session, reads back from it and acts on, and a server may send one of any
+// namespace: so a host asks each server for those it knows it to write, and no
+// other. One not asked for is dropped: the result's Details are the SDK result
+// and the event has no Record, with the _meta each came with left as it was. The
+// first of each namespace is logged at debug, through the logger of
+// [WithClientOptions] when one is set.
+func WithRecords(ns ...string) Option {
+	return func(o *options) {
+		if o.records.taken == nil {
+			o.records.taken = map[string]bool{}
+		}
+		for _, n := range ns {
+			o.records.taken[n] = true
+		}
 	}
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return RemoteRecord{}, false
-	}
+}
+
+// in is the record in the _meta of what a server sent, with no result, when
+// its namespace is one taken. The data travels as a JSON string, because the
+// SDK decodes _meta into map[string]any and a record decoded that way would
+// come back with its keys sorted and any integer past 2^53 rounded. A missing
+// or malformed entry, and an entry carrying the server's record error instead
+// of a record, is no record: the SDK result stands as Details, its _meta intact
+// for a subscriber that wants to know why.
+func (r records) in(meta map[string]any) (RemoteRecord, bool) {
+	m, _ := meta[RecordMetaKey].(map[string]any)
 	ns, _ := m["ns"].(string)
 	data, _ := m["data"].(string)
 	if ns == "" || !json.Valid([]byte(data)) {
 		return RemoteRecord{}, false
 	}
-	return RemoteRecord{NS: ns, Data: json.RawMessage(data), Result: res}, true
+	if !r.taken[ns] {
+		if r.dropped != nil {
+			r.dropped(ns)
+		}
+		return RemoteRecord{}, false
+	}
+	return RemoteRecord{NS: ns, Data: json.RawMessage(data)}, true
+}
+
+// details are res's: its record, or the SDK result.
+func (r records) details(res *sdk.CallToolResult) any {
+	if rec, ok := r.in(res.Meta); ok {
+		rec.Result = res
+		return rec
+	}
+	return res
 }
 
 // octetStream is the media type for bytes of unknown type.
@@ -581,6 +620,7 @@ type Remote struct {
 	tools    []agenttool.Tool                  // listed on link
 	claims   map[string]claimEntry             // by local name, beside tools
 	progress map[string]func(agenttool.Result) // by progress token
+	dropped  map[string]bool                   // the namespaces recordDropped has logged
 
 	// attempt is the restart in flight, when there is one; see
 	// [WithReconnect]. It is under mu. reconnectTimeout bounds it, and is
@@ -690,6 +730,7 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 		opt(&o)
 	}
 	s := &Remote{opts: o, progress: make(map[string]func(agenttool.Result)), running: make(map[int64]runningCall), asking: make(map[int64]context.CancelCauseFunc), settledCh: make(chan struct{}), notified: make(chan struct{}), grace: DefaultNotificationGrace, cancelGrace: cancelGrace, reconnectTimeout: reconnectTimeout}
+	s.opts.records.dropped = s.recordDropped
 	if o.grace != nil {
 		s.grace = *o.grace
 	}
@@ -850,6 +891,31 @@ func (s *Remote) Tools() []agenttool.Tool {
 func (s *Remote) outputUnchecked(name string, err error) {
 	if l := s.opts.clientOpts.Logger; l != nil {
 		l.Warn("mcpclient: tool results not checked against its output schema", "tool", name, "err", err)
+	}
+}
+
+// maxDropped is the most namespaces of dropped records a remote logs: the
+// names are the server's.
+const maxDropped = 32
+
+// recordDropped logs, once for each namespace, that a record of the server's
+// was dropped since the host did not ask for ns ([WithRecords]).
+func (s *Remote) recordDropped(ns string) {
+	l := s.opts.clientOpts.Logger
+	if l == nil {
+		return
+	}
+	s.mu.Lock()
+	first := !s.dropped[ns] && len(s.dropped) < maxDropped
+	if first {
+		if s.dropped == nil {
+			s.dropped = map[string]bool{}
+		}
+		s.dropped[ns] = true
+	}
+	s.mu.Unlock()
+	if first {
+		l.Debug("mcpclient: a server's record was dropped: WithRecords does not name its namespace", "server", s.ServerInfo().Name, "namespace", oneLine(ns, maxMessageRunes))
 	}
 }
 
@@ -1373,7 +1439,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		said = append([]string{n}, said...)
 	}
 	notice := strings.Join(said, "\n")
-	r, err := resultOf(res, notice)
+	r, err := s.opts.records.resultOf(res, notice)
 	if err == nil && !r.IsError && plan.out != nil {
 		if err := plan.out.check(res); err != nil {
 			// Unprefixed, as an isError result's message is: it is phrased
@@ -1793,27 +1859,22 @@ func (s *Remote) onProgress(p *sdk.ProgressNotificationParams) {
 // one, and it comes back as a result, content mapped as a successful
 // result's is and [agenttool.Result.IsError] set, with no error, so its
 // output is shown as the tool wrote it. Details carries
-// the SDK result verbatim, or, when the server put a record under
-// [RecordMetaKey], a [RemoteRecord] holding it and the SDK result both,
-// so [agenttool.RecordOf] on this side gives the record the tool wrote
-// on that side. An error result carries [agenttool.Result.IsError] and
-// keeps its record too, since a failed
-// call is the one a reader most wants to trace.
+// the SDK result verbatim, and no record: a [Remote]'s own results hold,
+// for a namespace its host asked for ([WithRecords]), a [RemoteRecord] with
+// the record and the SDK result both, a failed call's too, since it is the
+// one a reader most wants to trace.
 func ResultOf(res *sdk.CallToolResult) (agenttool.Result, error) {
-	return resultOf(res, "")
+	return records{}.resultOf(res, "")
 }
 
 // resultOf is [ResultOf], with notice, when it is not "", heading what
 // the model reads: an input_text part before the content, or the head
 // of an error's message. Details are the result as the server sent it.
-func resultOf(res *sdk.CallToolResult, notice string) (agenttool.Result, error) {
+func (r records) resultOf(res *sdk.CallToolResult, notice string) (agenttool.Result, error) {
 	if res == nil {
 		return agenttool.Result{}, errors.New("mcp: empty result")
 	}
-	var details any = res
-	if rec, ok := recordFrom(res); ok {
-		details = rec
-	}
+	details := r.details(res)
 	var parts openresponses.Contents
 	var texts, blocks []string
 	textOnly := true

@@ -545,7 +545,7 @@ func TestRoundTripRecord(t *testing.T) {
 		r.Details = "a live handle"
 		return r, nil
 	})
-	s := roundTrip(t, newServer(t, "records", recorded, failing, unrecordable, plain))
+	s := roundTrip(t, newServer(t, "records", recorded, failing, unrecordable, plain), mcpclient.WithRecords(ws.RecordNS()))
 	set := agenttool.Set(s.Tools())
 	ctx := context.Background()
 	inProcess, err := agenttool.RecordOf(ws)

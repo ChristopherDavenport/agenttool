@@ -43,6 +43,11 @@ type EventOccurrence struct {
 	// event came from, its source and the call or task that emitted it,
 	// is the harness's to stamp, and not a field an emitter sets.
 	Cause string
+	// Record is the emitter's own record of the event, for the harness's
+	// recorder, as a result's Details may hold one ([Recordable]). It is no
+	// part of the event: [EventItem] leaves it out, so no model reads it.
+	// Nil for none.
+	Record *Record
 }
 
 // EventSink takes events: the harness's inbox, and anything a source
