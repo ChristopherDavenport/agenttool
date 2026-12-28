@@ -374,7 +374,7 @@ The context the work gets MUST NOT carry what its task is about, with a
 `Tasks` or without: a task the work starts, a sub-agent's, would say its
 parent's. `RunAsTask` and `RunAsTaskFunc` see to it.
 
-`LocalTasks` does all four. A harness whose `Start` runs the work on
+`LocalTasks` does all of them. A harness whose `Start` runs the work on
 a context of its own clears only its own values that are scoped to the
 call's batch, which it knows. Work says how it is going with
 `SetTaskMessage`, and names its ref with `SetTaskRef`.
