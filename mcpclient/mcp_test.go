@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -438,6 +439,65 @@ func TestRefreshErrorReported(t *testing.T) {
 	}
 	if _, ok := agenttool.Set(s.Tools()).Lookup("late"); !ok {
 		t.Errorf("late tool missing after Refresh: %v", names(s.Tools()))
+	}
+}
+
+// TestAnEndlessListingIsAnError: a server that names a next page for ever
+// fails the listing, by its pages when they are empty and by its size when
+// they are not, and a list of several pages is read whole.
+func TestAnEndlessListingIsAnError(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		pages int // 0 is without end
+		tool  *sdk.Tool
+		want  string
+	}{
+		{"three pages", 3, &sdk.Tool{Name: "t"}, ""},
+		{"empty pages", 0, nil, "does not end after 1000 pages"},
+		{"full pages", 0, &sdk.Tool{Name: "t", Description: strings.Repeat("x", 1<<20)}, "over 8 MiB"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newServer(t)
+			asked := 0
+			server.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+				return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+					if method != "tools/list" {
+						return next(ctx, method, req)
+					}
+					asked++
+					res := &sdk.ListToolsResult{}
+					if tt.tool != nil {
+						tool := *tt.tool
+						tool.Name += strconv.Itoa(asked)
+						tool.InputSchema = json.RawMessage(`{"type":"object"}`)
+						res.Tools = []*sdk.Tool{&tool}
+					}
+					if asked != tt.pages {
+						res.NextCursor = strconv.Itoa(asked)
+					}
+					return res, nil
+				}
+			})
+			ct, st := sdk.NewInMemoryTransports()
+			if _, err := server.Connect(context.Background(), st, nil); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Connect(context.Background(), ct)
+			if err == nil {
+				defer s.Close()
+			}
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatal(err)
+			case tt.want == "" && len(s.Tools()) != tt.pages:
+				t.Errorf("%d tools of %d pages", len(s.Tools()), tt.pages)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("err = %v, want one with %q", err, tt.want)
+			}
+			if asked > 1000 {
+				t.Errorf("asked for %d pages", asked)
+			}
+		})
 	}
 }
 

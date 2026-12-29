@@ -34,6 +34,10 @@ versions may break the API.
   asked from the start. A client hears of the end of a task of a second or two
   in about 50 ms, where it took 250 ms on average, and a task that runs for
   long is polled as before.
+- Fixed: a server whose `tools/list` names a next page for ever filled
+  mcpclient's memory until the context ended. A list of more than 1,000 pages,
+  or of more than 8 MiB of definitions, is an error now: `Connect` fails, and a
+  refresh keeps the list it had.
 
 ## v0.0.52 - 2026-12-28
 

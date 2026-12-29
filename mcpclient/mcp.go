@@ -992,28 +992,46 @@ func (s *Remote) relist(ctx context.Context, force, first bool) (again bool, err
 	return false, err
 }
 
+// What a server's tool list may come to: one that pages without end would
+// be kept in memory until the context's end.
+const (
+	maxListPages = 1000
+	maxListBytes = 8 << 20 // of the tools' definitions
+)
+
 // list lists l's tools, wrapped as tools of the remote that send on
 // whichever session is the remote's then.
 func (s *Remote) list(ctx context.Context, l *link) ([]agenttool.Tool, map[string]claimEntry, error) {
 	var tools []agenttool.Tool
 	claims := map[string]claimEntry{}
-	for t, err := range l.session.Tools(ctx, nil) {
+	params, size := &sdk.ListToolsParams{}, 0
+	for range maxListPages {
+		res, err := l.session.ListTools(ctx, params)
 		if err != nil {
 			return nil, nil, fmt.Errorf("mcp: list tools: %w", err)
 		}
-		def, err := definition(t, s.factsOn(l))
-		if err != nil {
-			return nil, nil, err
+		for _, t := range res.Tools {
+			def, err := definition(t, s.factsOn(l))
+			if err != nil {
+				return nil, nil, err
+			}
+			if size += len(def); size > maxListBytes {
+				return nil, nil, fmt.Errorf("mcp: list tools: the server's list is over %d MiB", maxListBytes>>20)
+			}
+			rt, err := s.wrap(l, t, def)
+			if err != nil {
+				return nil, nil, err
+			}
+			tools = append(tools, rt)
+			meta, _ := ToolMetaOf(t)
+			claims[rt.Name()] = claimEntry{remote: t.Name, meta: meta, def: def, continues: s.continues(t)}
 		}
-		rt, err := s.wrap(l, t, def)
-		if err != nil {
-			return nil, nil, err
+		if res.NextCursor == "" {
+			return tools, claims, nil
 		}
-		tools = append(tools, rt)
-		meta, _ := ToolMetaOf(t)
-		claims[rt.Name()] = claimEntry{remote: t.Name, meta: meta, def: def, continues: s.continues(t)}
+		params.Cursor = res.NextCursor
 	}
-	return tools, claims, nil
+	return nil, nil, fmt.Errorf("mcp: list tools: the server's list does not end after %d pages", maxListPages)
 }
 
 // Await returns once the snapshot reflects every tool-list-changed
