@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `FactCall.Implied` marks a call of a facts claim that follows from
+  another of the claim's calls: what that one starts (`rm x` of
+  `env rm x`), or that one by another name (`rm x` of `/bin/rm x`). It
+  crosses MCP as `implied` in the `execution/facts` answer, and `facts` of
+  the command line prints it. It is left out when false, so every other
+  claim reads as it did on the wire, and a reader that does not know it
+  takes the call as one more of the claim's. RFC 0001 draft 0.12.
+
 ## v0.0.52 - 2026-12-28
 
 - **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses

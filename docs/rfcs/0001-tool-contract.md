@@ -1,6 +1,6 @@
 # RFC 0001: Agent Tool Contract
 
-Status: draft 0.11
+Status: draft 0.12
 Author: Christopher Davenport
 Discussion: to be opened against this repository. The Go module at its
 root is the reference binding; agentturn is the reference harness.
@@ -270,7 +270,11 @@ call.
   terms. *Calls* are the calls it amounts to, each a tool name, its
   arguments and a text for a question about it: a shell command
   `cat .env > out/x` amounts to a read of `.env` and a write of
-  `out/x`. An empty tool name is the claiming tool. Absent calls are the
+  `out/x`. An empty tool name is the claiming tool. A call marked
+  *implied* follows from another of the calls, which is listed too: what
+  that one starts, `rm x` of `env rm x`, or that one by another name,
+  `rm x` of `/bin/rm x`. A reader that does not know the mark takes it as
+  a call of its own. Absent calls are the
   call itself, its own arguments; an empty list says the call amounts
   to nothing the tool can state, and a reader MUST NOT take it for the
   call itself. *Rewrite*, when present, is the arguments the call runs
@@ -758,7 +762,7 @@ and everything else is optional.
 | annotations | `Annotated` interface and `Annotations` struct, read by `AnnotationsOf`, set by `WithAnnotations(a)` |
 | confined | `Confined` interface, read by `ConfinedBy(ctx, t, args)`, set by `WithConfined(fn)` |
 | replay | `Replayable` interface and `Replay` (`ReplayUnknown`, `ReplaySafe`, `ReplayKeyed`), read by `ReplayOf(ctx, t, args)`, which reads an unknown value as `ReplayUnknown`, set by `WithReplay(fn)` |
-| facts | `Factual` interface, `Facts{Calls, Rewrite, Hint}` and `FactCall{Tool, Args, Text}`, read by `FactsOf(ctx, t, args)`, which also reports whether the tool claims and returns its error as is, presence read by `IsFactual(t)`, set by `WithFacts(fn)`; a `New` or `NewFunc` tool built without it, and a `Wrap` of a tool that does not claim, has the method and reads as not claiming. `Hint` marks facts from an untrusted source, so the zero value is a claim, what a tool the host built in process makes; `FactsOf` returns a hint's `Rewrite` as nil |
+| facts | `Factual` interface, `Facts{Calls, Rewrite, Hint}` and `FactCall{Tool, Args, Text, Implied}`, read by `FactsOf(ctx, t, args)`, which also reports whether the tool claims and returns its error as is, presence read by `IsFactual(t)`, set by `WithFacts(fn)`; a `New` or `NewFunc` tool built without it, and a `Wrap` of a tool that does not claim, has the method and reads as not claiming. `Hint` marks facts from an untrusted source, so the zero value is a claim, what a tool the host built in process makes; `FactsOf` returns a hint's `Rewrite` as nil |
 | flow | `Flowing` interface, `Flow{Reads, Sends, To, Carries}` and `Label` (`LabelUntrusted`, `LabelPrivate`), read by `FlowOf(t)`, which reports presence and reads an unknown label as `LabelUntrusted`, set by `WithFlow(f)` |
 | closer | `io.Closer`; `Set.Close()` closes a list in order and joins errors; `WithCloser(fn)` makes a `New` or `NewFunc` tool one, and without it the tool is not |
 | forwarding wrapper | `Wrap(t, exec)` forwards every property of `t` and closes it; `Unwrap(t)` returns it |
@@ -823,7 +827,7 @@ against.
 | annotations | `annotations`: `title`, `readOnlyHint`, `destructiveHint` (absent is true), `idempotentHint`, `openWorldHint` (absent is true); a tool with no block is unstated | both |
 | confined | no field; `mcpclient.WithConfined(by, names…)` says a remote tool runs confined, and `WithConfinedFunc(fn, names…)` answers per call; the claim is the host's, which placed the server, and the server's does not cross | consume |
 | replay | answered by `execution/facts` beside the call's facts, for a tool whose `_meta` marks `replay`, and taken by the consuming side only when the host takes the server's claims (`mcpclient.WithClaims`), never with facts taken as hints; *keyed* is sent and read as *unknown*, since the idempotency key does not cross. A consumed tool not so taken is *unknown* whatever its `idempotentHint`, since MCP defines no deduplication and a call whose stream broke may or may not have run | both |
-| facts | `execution/facts`, a method of its own beside `tools/call`, so it cannot reach the model's tool list: its params are a response's calls together, `{name, arguments}`, and its result one answer per call in order, `facts` (`{calls: [{tool, args, text}], rewrite}`, calls `null` for the call itself and `[]` for nothing the tool can state), or `error` in its place, or neither for a tool that makes no claim, with the call's `replay`. Answering never runs a tool. The server advertises it as the experimental capability `FactsCapability`, and marks a claiming tool `facts` in its `_meta` under `ToolMetaKey`, which is the presence a reader sees without asking. An answer whose facts are hints carries `hint: true`, so a server that serves tools it consumed from an untrusted one passes the mark on. The consuming side takes the claim only when the host opts in, `mcpclient.WithClaims()`, for a server it trusts: a claim is what a policy decides on, so a server that lied about what its calls touch could steer the policy into allowing them. With it, a consumed tool so marked on a server that advertises the method is factual and asks under the call's context, and an answer marked `hint` is a hint. A host that does not trust the server MAY take its facts as hints, `mcpclient.WithFactsHints()`: every answer is then a hint, its rewrite dropped, and the server's replay is not taken. Without either, or on a server that does not advertise the method, the server is never asked and the tool makes no claim | both |
+| facts | `execution/facts`, a method of its own beside `tools/call`, so it cannot reach the model's tool list: its params are a response's calls together, `{name, arguments}`, and its result one answer per call in order, `facts` (`{calls: [{tool, args, text, implied}], rewrite}`, `implied` absent when false, calls `null` for the call itself and `[]` for nothing the tool can state), or `error` in its place, or neither for a tool that makes no claim, with the call's `replay`. Answering never runs a tool. The server advertises it as the experimental capability `FactsCapability`, and marks a claiming tool `facts` in its `_meta` under `ToolMetaKey`, which is the presence a reader sees without asking. An answer whose facts are hints carries `hint: true`, so a server that serves tools it consumed from an untrusted one passes the mark on. The consuming side takes the claim only when the host opts in, `mcpclient.WithClaims()`, for a server it trusts: a claim is what a policy decides on, so a server that lied about what its calls touch could steer the policy into allowing them. With it, a consumed tool so marked on a server that advertises the method is factual and asks under the call's context, and an answer marked `hint` is a hint. A host that does not trust the server MAY take its facts as hints, `mcpclient.WithFactsHints()`: every answer is then a hint, its rewrite dropped, and the server's replay is not taken. Without either, or on a server that does not advertise the method, the server is never asked and the tool makes no claim | both |
 | flow | consume: a tool whose `openWorldHint` is true or absent, with an annotations block or without one, as MCP defaults it, has flow `reads: [untrusted]`, `sends: true`, with no `to` or `carries`; a tool whose hint is false is *unstated*, not `reads: []`, since a closed-world hint is a loosening claim. The server's own flow, in the tool's `_meta` under `ToolMetaKey` as `flow`, `{reads, sends, to, carries}`, is taken as stated when the host takes the server's claims (`mcpclient.WithClaims`); otherwise it can only add: a server flow that reads a label or sends gives the tool the open-world reading, `reads: [untrusted]` and `sends: true` with no `to` or `carries`, with its labels added, whatever the hint said, and one that adds nothing leaves the tool as its hint left it. So an untrusted server never states less than the open-world reading, never makes an *unstated* flow one that reads nothing, and never takes a label away: its word that a tool reads nothing, sends nothing, or sends only through some arguments is a loosening claim. A flow the host declares for a consumed tool, `mcpclient.WithFlow(flow, names…)`, wins over all of these, the hint and the server's flow, whether or not the host takes the server's claims: the host placed the server and knows what its tools reach, and the declaration is the host's, as confined is. Serve: the serving side puts flow in `_meta` under `ToolMetaKey`, and serves `openWorldHint: true` whenever the flow reads `untrusted` or sends, whatever the annotations say, so a client that reads only MCP is never looser | both |
 | read-only | the tool's `_meta` under `ToolMetaKey` carries `readOnly`, the served tool's annotation, as the server's statement rather than a hint; the consuming side reads it with `ToolMetaOf` | both |
 | idempotency key | no field; a consumed call's key is not sent, and a served call has none | — |
@@ -1323,6 +1327,13 @@ module and is listed in the changelog as one.
   differ, `retryable` with a not-before time in a `_meta` block, a
   rate-limit error code, so it waits for one to settle. The MCP
   client handles its own transport failures meanwhile.
+
+## Changes since 0.11
+
+- A call of a facts claim gains the mark *implied*: it follows from
+  another of the claim's calls, as what that one starts or that one by
+  another name. The MCP binding carries it as `implied`, absent when
+  false, so a claim without it reads on the wire as it did.
 
 ## Changes since 0.10
 

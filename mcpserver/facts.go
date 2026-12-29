@@ -32,7 +32,9 @@ import (
 //
 // An answer carries facts when the tool makes the claim, with calls
 // null for the call itself and an empty list for a call that amounts to
-// nothing the tool can state, and rewrite absent for none; error in
+// nothing the tool can state, implied true on one that follows from
+// another of them ([agenttool.FactCall]) and absent otherwise, and
+// rewrite absent for none; error in
 // facts' place when the claim failed or no tool has the name; neither
 // when the tool makes no claim. Replay is "safe" or "unknown", the
 // tool's answer for the call, and is there for every tool the server
@@ -86,9 +88,10 @@ type factsParams struct {
 
 // factCall is an [agenttool.FactCall] on the wire.
 type factCall struct {
-	Tool string          `json:"tool"`
-	Args json.RawMessage `json:"args,omitempty"`
-	Text string          `json:"text,omitempty"`
+	Tool    string          `json:"tool"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	Text    string          `json:"text,omitempty"`
+	Implied bool            `json:"implied,omitempty"`
 }
 
 // factsClaim is an [agenttool.Facts] on the wire. Calls has no
@@ -311,7 +314,7 @@ func claimOf(f agenttool.Facts) *factsClaim {
 	if f.Calls != nil {
 		c.Calls = make([]factCall, len(f.Calls))
 		for i, fc := range f.Calls {
-			c.Calls[i] = factCall{Tool: fc.Tool, Args: fc.Args, Text: fc.Text}
+			c.Calls[i] = factCall{Tool: fc.Tool, Args: fc.Args, Text: fc.Text, Implied: fc.Implied}
 		}
 	}
 	return c
