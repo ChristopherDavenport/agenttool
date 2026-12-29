@@ -56,6 +56,12 @@ const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
 // this.
 const TaskAboutMetaKey = "io.github.christopherdavenport.agenttool/about"
 
+// TaskRefMetaKey is the _meta key under which the same two results carry a
+// task's ref, which the handle has ([agenttool.TaskRef]), and under which
+// [Remote.ResumeTask] gives it back on tasks/get. mcpserver's copy is byte for
+// byte this.
+const TaskRefMetaKey = "io.github.christopherdavenport.agenttool/ref"
+
 // TaskMetaKey is the _meta key under which the rewritten reply to a
 // tools/call carries the CreateTaskResult the server sent, but for its
 // _meta, which is the reply's own. It never crosses the wire: the client's
@@ -540,7 +546,10 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 // ResumeTask returns a handle on the server's task id, which a call of
 // this remote handed back before, read again with tasks/get. A task the
 // server no longer has is [agenttool.ErrTaskLost], and so is any on a
-// session of a protocol before 2026-07-28, which has no tasks.
+// session of a protocol before 2026-07-28, which has no tasks. The ref a
+// started record has for the task, on ctx ([agenttool.ContextWithLostTaskRef]), goes
+// to the server with the read: one that no longer has the task may end the work
+// it names, and the error then says so.
 //
 // A handle already held is not lost by a restart onto such a session, which
 // may be for a while, as after a failed server/discover: it is unread, as
@@ -577,7 +586,11 @@ func (s *Remote) getTask(ctx context.Context, id string) (wireTask, sdk.Meta, er
 	if !tasksSession(session) {
 		return wireTask{}, nil, fmt.Errorf("mcp: task %s: %w", id, errNoTasksProtocol)
 	}
-	res, err := sdk.CallCustomMethod[*taskParams, *taskResult](withTaskName(ctx, id), session, TasksGetMethod, &taskParams{TaskID: id})
+	params := &taskParams{TaskID: id}
+	if ref := agenttool.LostTaskRefFrom(ctx); len(ref) > 0 {
+		params.Meta = sdk.Meta{TaskRefMetaKey: ref}
+	}
+	res, err := sdk.CallCustomMethod[*taskParams, *taskResult](withTaskName(ctx, id), session, TasksGetMethod, params)
 	if err != nil {
 		var we *jsonrpc.Error
 		if errors.As(err, &we) && we.Code == tasksCodeLost {
@@ -602,6 +615,7 @@ type remoteTask struct {
 	s     *Remote
 	id    string
 	about string
+	ref   json.RawMessage
 	done  chan struct{}
 	kick  chan struct{}
 
@@ -627,6 +641,9 @@ type remoteTask struct {
 func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
 	about, _ := meta[TaskAboutMetaKey].(string)
 	t := &remoteTask{s: s, id: wt.TaskID, about: agenttool.AboutOf(said{about: about}), done: make(chan struct{}), kick: make(chan struct{}, 1)}
+	if v, ok := meta[TaskRefMetaKey]; ok {
+		t.ref, _ = json.Marshal(v)
+	}
 	t.set(wt, true, 0)
 	// A seed that is already terminal carries no result: read it at once.
 	if agenttool.TaskStatus(wt.Status).Terminal() {
@@ -670,6 +687,7 @@ func (s said) About() string { return s.about }
 
 func (t *remoteTask) ID() string            { return t.id }
 func (t *remoteTask) About() string         { return t.about }
+func (t *remoteTask) Ref() json.RawMessage  { return t.ref }
 func (t *remoteTask) Done() <-chan struct{} { return t.done }
 
 func (t *remoteTask) kickNow() {

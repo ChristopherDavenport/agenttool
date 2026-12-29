@@ -134,3 +134,27 @@ func TestWhatATaskIsAboutIsNotRecorded(t *testing.T) {
 		t.Errorf("records: %s", got)
 	}
 }
+
+// A ref given as the task starts is on its handle and in its one started
+// record, and the work does not get it.
+func TestATaskStartedWithItsRef(t *testing.T) {
+	rec := &records{}
+	ctx := agenttool.ContextWithTasks(agenttool.ContextWithRecorder(context.Background(), rec.fn), &agenttool.LocalTasks{})
+	res, err := agenttool.RunAsTask(agenttool.ContextWithTaskRef(ctx, json.RawMessage(`{"pgid":7}`)), agenttool.Text("on it"), func(ctx context.Context) (agenttool.Result, error) {
+		if got := agenttool.TaskRefFrom(ctx); got != nil {
+			t.Errorf("the work has the ref %s", got)
+		}
+		return agenttool.Text("done"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, res.Task)
+	if got := string(agenttool.TaskRefOf(res.Task)); got != `{"pgid":7}` {
+		t.Errorf("the handle's ref is %q", got)
+	}
+	got := rec.list()
+	if len(got) != 2 || got[0].Phase != agenttool.BackgroundStarted || string(got[0].Ref) != `{"pgid":7}` {
+		t.Errorf("records %+v, want one started with the ref, and the end", got)
+	}
+}

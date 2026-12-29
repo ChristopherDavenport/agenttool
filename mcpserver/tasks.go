@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -56,6 +57,9 @@ const TasksCodeMissingCapability = -32021
 const (
 	DefaultTaskTTL          = 10 * time.Minute
 	DefaultTaskPollInterval = 500 * time.Millisecond
+	// MinTaskPollInterval is the least pollIntervalMs a server states of
+	// its own accord, for a task that has just started.
+	MinTaskPollInterval = 100 * time.Millisecond
 	// DefaultTaskOutputBytes is how many bytes of each task's output are
 	// kept under [TasksOptions.KeepOutput]: the newest, the rest dropped.
 	DefaultTaskOutputBytes = 1 << 20
@@ -79,6 +83,12 @@ const TaskOutputMetaKey = "io.github.christopherdavenport.agenttool/output"
 // that does not say. mcpclient reads it; its copy is byte for byte this.
 const TaskAboutMetaKey = "io.github.christopherdavenport.agenttool/about"
 
+// TaskRefMetaKey is the _meta key under which the same two results carry a
+// task's ref ([agenttool.TaskRef]), which the client keeps and gives back on
+// the tasks/get that looks for the task after a restart, for
+// [TasksOptions.FindTask]. mcpclient's copy is byte for byte this.
+const TaskRefMetaKey = "io.github.christopherdavenport.agenttool/ref"
+
 // The parts of a task's output URI around its id.
 const (
 	taskOutputPrefix = "agenttool://tasks/"
@@ -96,8 +106,11 @@ type TasksOptions struct {
 	// following its task, its Done closed with no terminal status, counts
 	// from then the same way.
 	TTL time.Duration
-	// PollInterval is the pollIntervalMs the server asks of clients;
-	// zero is [DefaultTaskPollInterval].
+	// PollInterval is the most pollIntervalMs the server asks of clients;
+	// zero is [DefaultTaskPollInterval]. A task the server has not had for
+	// long is asked about more often, a tenth of that time apart and
+	// [MinTaskPollInterval] at the least, so that the end of short work is heard of soon and a
+	// long wait costs no more than PollInterval says.
 	PollInterval time.Duration
 	// KeepOutput serves tasks' output at [TaskOutputURITemplate] as a
 	// blob a client reads from an offset, for reading while the work
@@ -115,8 +128,13 @@ type TasksOptions struct {
 	// served for another TTL. Nil, the default, and such an id is not
 	// found.
 	//
+	// A client that kept the task's ref ([agenttool.TaskRef]) gives it on ctx
+	// ([agenttool.LostTaskRefFrom]) as it looks for the task again: what the client
+	// says, which may be made up, so a host checks it before it acts on it.
+	//
 	// An error wrapping [agenttool.ErrTaskLost] says there is no such task,
-	// as a nil task with no error does. Another error is an internal error
+	// as a nil task with no error does, and what it says beyond that the client
+	// is told: what was done with the work the ref names, say. Another error is an internal error
 	// to the client, not a lost task. A harness that resumes a task once
 	// may take an error as its loss, so a host that cannot reach the task's
 	// owner yet returns a task that goes on looking for it, and an error
@@ -151,6 +169,9 @@ type TaskServer struct {
 	// adopted holds the tasks tools handed back, or FindTask found, that the
 	// local store does not hold, by the id served to clients.
 	adopted map[string]*adoptedTask
+	// started is when a task of the local store that a tools/call began was
+	// started, by this server's clock, for pollInterval.
+	started map[string]time.Time
 }
 
 // AddTasks serves MCP Tasks on s for the tools mcpserver serves there.
@@ -194,6 +215,7 @@ func AddTasks(s *sdk.Server, o TasksOptions) (*TaskServer, error) {
 		asked: map[string]map[string]question{},
 
 		adopted: map[string]*adoptedTask{},
+		started: map[string]time.Time{},
 	}
 	if o.KeepOutput {
 		ts.local.KeepOutput = DefaultTaskOutputBytes
@@ -225,6 +247,9 @@ func (ts *TaskServer) taskMeta(t agenttool.Task) sdk.Meta {
 	meta := sdk.Meta{}
 	if about := agenttool.AboutOf(t); about != "" {
 		meta[TaskAboutMetaKey] = about
+	}
+	if ref := agenttool.TaskRefOf(t); ref != nil {
+		meta[TaskRefMetaKey] = ref
 	}
 	if _, ok := outputOf(t); ok && ts.opts.KeepOutput {
 		// The id is one segment of the URI, whatever bytes a tool's own holds.
@@ -433,6 +458,9 @@ func (s serverTasks) Start(ctx context.Context, fn agenttool.TaskFunc) (agenttoo
 	if err != nil {
 		return nil, err
 	}
+	s.ts.mu.Lock()
+	s.ts.started[t.ID()] = time.Now()
+	s.ts.mu.Unlock()
 	go s.ts.expire(t)
 	return t, nil
 }
@@ -488,6 +516,9 @@ func (a *adoptedTask) ID() string { return a.id }
 
 // About implements [agenttool.TaskAbout].
 func (a *adoptedTask) About() string { return agenttool.AboutOf(a.Task) }
+
+// Ref implements [agenttool.TaskRef].
+func (a *adoptedTask) Ref() json.RawMessage { return agenttool.TaskRefOf(a.Task) }
 
 // behind is the task the tool handed back.
 func (a *adoptedTask) behind() agenttool.Task { return a.Task }
@@ -609,6 +640,7 @@ func (ts *TaskServer) forget(id string) {
 	ts.local.Forget(id)
 	ts.mu.Lock()
 	delete(ts.adopted, id)
+	delete(ts.started, id)
 	delete(ts.asked, id)
 	ts.mu.Unlock()
 }
@@ -691,6 +723,7 @@ func (ts *TaskServer) created(ctx context.Context, t agenttool.Task, imm *sdk.Ca
 	// carries one, says nothing of the task the server serves, so it goes.
 	delete(meta, TaskOutputMetaKey)
 	delete(meta, TaskAboutMetaKey)
+	delete(meta, TaskRefMetaKey)
 	for k, v := range ts.taskMeta(t) {
 		meta[k] = v
 	}
@@ -733,7 +766,7 @@ func (ts *TaskServer) wire(st agenttool.TaskState, full bool) wireTask {
 		CreatedAt:      st.Created.UTC().Format(time.RFC3339Nano),
 		LastUpdatedAt:  st.Updated.UTC().Format(time.RFC3339Nano),
 		TTLMs:          msPtr(st.TTL),
-		PollIntervalMs: ts.opts.PollInterval.Milliseconds(),
+		PollIntervalMs: ts.pollInterval(st.ID).Milliseconds(),
 	}
 	if !full {
 		return wt
@@ -784,6 +817,24 @@ func (ts *TaskServer) wire(st agenttool.TaskState, full bool) wireTask {
 		}
 	}
 	return wt
+}
+
+// pollInterval is how long a client is to wait before it asks about the task id
+// again: [TasksOptions.PollInterval], and less of one the server has had for a
+// short while. That is counted by the server's own monotonic clock, from when it
+// started or adopted the task: what the task says of its own times may be another
+// machine's, or anything.
+func (ts *TaskServer) pollInterval(id string) time.Duration {
+	ts.mu.Lock()
+	since, ok := ts.started[id]
+	if a := ts.adopted[id]; a != nil {
+		since, ok = a.at, true
+	}
+	ts.mu.Unlock()
+	if !ok {
+		return ts.opts.PollInterval
+	}
+	return min(max(time.Since(since)/10, MinTaskPollInterval), ts.opts.PollInterval)
 }
 
 // question is the MCP form of the question a task asked under key, made
@@ -864,8 +915,40 @@ func checkTaskHeader(method string, req sdk.Request) error {
 	return nil
 }
 
-func unknownTask(id string) error {
-	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("Failed to retrieve task: Task not found: %q", id)}
+// maxWhy is the most bytes of a finder's words an error carries.
+const maxWhy = 1 << 10
+
+// plainLine is s on one line of valid text, with nothing in it that does not
+// print, cut to maxWhy bytes: a finder's error may quote what the client sent,
+// or a process's.
+func plainLine(s string) string {
+	s = strings.ToValidUTF8(s[:min(len(s), 4*maxWhy)], "")
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r):
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > maxWhy {
+		s = strings.ToValidUTF8(s[:maxWhy-len("…")], "") + "…"
+	}
+	return s
+}
+
+// unknownTask is the error of an id the server does not have; why, when not
+// nil, is an [agenttool.ErrTaskLost] and what the finder said with it.
+func unknownTask(id string, why error) error {
+	msg := fmt.Sprintf("Failed to retrieve task: Task not found: %q", id)
+	if why != nil {
+		if said := plainLine(strings.TrimPrefix(strings.TrimPrefix(why.Error(), agenttool.ErrTaskLost.Error()), ": ")); said != "" {
+			msg += ": " + said
+		}
+	}
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: msg}
 }
 
 func (ts *TaskServer) lookup(ctx context.Context, method string, meta sdk.Meta, id string) (agenttool.Task, error) {
@@ -876,12 +959,17 @@ func (ts *TaskServer) lookup(ctx context.Context, method string, meta sdk.Meta, 
 		return t, nil
 	}
 	if ts.opts.FindTask == nil {
-		return nil, unknownTask(id)
+		return nil, unknownTask(id, nil)
+	}
+	if v, ok := meta[TaskRefMetaKey]; ok {
+		if ref, err := json.Marshal(v); err == nil {
+			ctx = agenttool.ContextWithLostTaskRef(ctx, ref)
+		}
 	}
 	t, err := ts.opts.FindTask(ctx, id)
 	switch {
 	case errors.Is(err, agenttool.ErrTaskLost), err == nil && t == nil:
-		return nil, unknownTask(id)
+		return nil, unknownTask(id, err)
 	case err != nil:
 		// Never the error's own code, which may say the task is unknown.
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("Failed to retrieve task: %v", err)}
