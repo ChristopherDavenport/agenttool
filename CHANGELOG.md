@@ -7,8 +7,10 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: openresponses v0.0.27, up from v0.0.26, in the root,
-  `mcpclient` and `mcpserver`.
+- **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses
+  does from v0.0.28. A module that requires this one has to declare Go 1.26
+  too.
+- Dependencies: openresponses v0.0.28, up from v0.0.26.
 
 ## v0.0.51 - 2026-12-27
 

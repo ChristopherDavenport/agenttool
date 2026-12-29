@@ -18,7 +18,7 @@ that any other loop can run; no loop is imported here.
 go get github.com/ChristopherDavenport/agenttool
 ```
 
-Go 1.25 or later.
+Go 1.26 or later.
 
 ## A tool
 

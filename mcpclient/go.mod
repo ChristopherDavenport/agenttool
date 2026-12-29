@@ -1,6 +1,6 @@
 module github.com/ChristopherDavenport/agenttool/mcpclient
 
-go 1.25.0
+go 1.26.0
 
 // The root requirement names the version this module is released at,
 // and the replace below points at the tree so the release commit can
@@ -9,7 +9,7 @@ go 1.25.0
 // it dropped, the way a consumer does.
 require (
 	github.com/ChristopherDavenport/agenttool v0.0.51
-	github.com/ChristopherDavenport/openresponses v0.0.27
+	github.com/ChristopherDavenport/openresponses v0.0.28
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/oauth2 v0.35.0
