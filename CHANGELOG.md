@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.53 - 2026-12-29
 
 - Added: `FactCall.Implied` marks a call of a facts claim that follows from
   another of the claim's calls: what that one starts (`rm x` of
