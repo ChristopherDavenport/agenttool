@@ -55,7 +55,9 @@ type Background struct {
 	// is opaque to everyone but the producer, which reads it back in
 	// [TaskResumer.ResumeTask]. Only a started record carries it; a
 	// producer that learns it after starting writes the started record
-	// again with it ([SetTaskRef]), and a reader takes the latest.
+	// again with it ([SetTaskRef]), and a reader takes the latest. A harness
+	// that files the record of another owner's task takes it from the handle
+	// ([TaskRefOf]).
 	Ref json.RawMessage `json:"ref,omitempty"`
 	// Consent says who allowed the work's events to start runs (RFC
 	// 0002, Part III): [ConsentConfig], [ConsentPerson] or a

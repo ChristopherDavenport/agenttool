@@ -211,10 +211,71 @@ func TaskAboutFrom(ctx context.Context) string {
 	return about
 }
 
-// workOf is fn without what its task is about on its context, whatever the
-// harness's Tasks is, and where there is none.
+// workOf is fn without what its task is about, and its ref, on its context,
+// whatever the harness's Tasks is, and where there is none.
 func workOf(fn TaskFunc) TaskFunc {
-	return func(ctx context.Context) (Result, error) { return fn(ContextWithTaskAbout(ctx, "")) }
+	return func(ctx context.Context) (Result, error) {
+		return fn(ContextWithTaskRef(ContextWithTaskAbout(ctx, ""), nil))
+	}
+}
+
+// TaskRef is implemented by a [Task] whose work can be found again, or ended,
+// after the process that runs it ended: Ref is what its producer needs for that,
+// fixed when the task starts, and what the harness that takes the task files in
+// its started record ([Background.Ref]). It is opaque to all but the producer,
+// which gets it back in [TaskResumer.ResumeTask]. Read it with [TaskRefOf].
+type TaskRef interface {
+	Ref() json.RawMessage
+}
+
+// maxTaskRef is the most bytes of a ref that is one: it goes in a record.
+const maxTaskRef = 4 << 10
+
+// TaskRefOf is t's ref, or nil for a task that has none, or whose ref is no
+// JSON or more than 4 KiB of it.
+func TaskRefOf(t Task) json.RawMessage {
+	r, ok := t.(TaskRef)
+	if !ok {
+		return nil
+	}
+	ref := r.Ref()
+	if len(ref) == 0 || len(ref) > maxTaskRef || !json.Valid(ref) {
+		return nil
+	}
+	return ref
+}
+
+type refKey struct{}
+
+// ContextWithTaskRef returns ctx carrying the ref of the task started under it
+// ([TaskRef]), from a tool that knows it before the task starts, as
+// [ContextWithTaskAbout] carries what it is about; a tool that learns it later
+// uses [SetTaskRef], which only a harness in the same process hears of.
+func ContextWithTaskRef(ctx context.Context, ref json.RawMessage) context.Context {
+	return context.WithValue(ctx, refKey{}, ref)
+}
+
+// TaskRefFrom is what [ContextWithTaskRef] put on ctx; nil for none.
+func TaskRefFrom(ctx context.Context) json.RawMessage {
+	ref, _ := ctx.Value(refKey{}).(json.RawMessage)
+	return ref
+}
+
+type lostRefKey struct{}
+
+// ContextWithLostTaskRef returns ctx carrying the ref a started record has of a
+// task that is looked for again (mcpclient's Remote.ResumeTask, mcpserver's
+// TasksOptions.FindTask). It is apart from [ContextWithTaskRef], as it is the word
+// of whoever keeps the record: a task started under ctx does not take it for its
+// own.
+func ContextWithLostTaskRef(ctx context.Context, ref json.RawMessage) context.Context {
+	return context.WithValue(ctx, lostRefKey{}, ref)
+}
+
+// LostTaskRefFrom is what [ContextWithLostTaskRef] put on ctx; nil for none.
+func LostTaskRefFrom(ctx context.Context) json.RawMessage {
+	ref, _ := ctx.Value(lostRefKey{}).(json.RawMessage)
+	return ref
 }
 
 // TaskResumer is an optional property of a tool whose tasks can be
@@ -342,7 +403,9 @@ func RunAsTaskFunc(ctx context.Context, fn TaskFunc, immediate func(Task) Result
 // again, carrying ref: what the producer needs to find its work again,
 // or end it, after the process that ran it ended (a process group, a
 // job id), opaque to everyone else. A reader takes the latest started
-// record. Outside a task it does nothing.
+// record. Outside a task it does nothing. The handle does not say it, so a
+// harness across a wire never hears of it: a tool that knows its ref before
+// the task starts gives it with [ContextWithTaskRef].
 func SetTaskRef(ctx context.Context, ref json.RawMessage) error {
 	lt, ok := ctx.Value(localTaskKey{}).(*localTask)
 	if !ok {
@@ -481,14 +544,15 @@ func (l *LocalTasks) Start(ctx context.Context, fn TaskFunc) (Task, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	rec := context.WithoutCancel(ContextWithTaskAbout(ctx, ""))
-	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now}); err != nil {
+	rec := context.WithoutCancel(ContextWithTaskRef(ContextWithTaskAbout(ctx, ""), nil))
+	if err := WriteRecord(rec, Background{Phase: BackgroundStarted, Kind: BackgroundKindTask, ID: id, At: now, Ref: TaskRefFrom(ctx)}); err != nil {
 		return nil, fmt.Errorf("agenttool: task %s: the started record: %w", id, err)
 	}
 	wctx, cancel := context.WithCancel(rec)
 	lt := &localTask{
 		id:      id,
 		about:   aboutLine(TaskAboutFrom(ctx)),
+		ref:     TaskRefFrom(ctx),
 		state:   TaskState{ID: id, Status: TaskWorking, Created: now, Updated: now},
 		keep:    l.TTL,
 		cancel:  cancel,
@@ -547,6 +611,7 @@ type localTaskKey struct{}
 type localTask struct {
 	id      string
 	about   string
+	ref     json.RawMessage
 	mu      sync.Mutex
 	state   TaskState
 	cancel  context.CancelFunc
@@ -679,6 +744,9 @@ func (t *localTask) ID() string { return t.id }
 
 // About implements [TaskAbout].
 func (t *localTask) About() string { return t.about }
+
+// Ref implements [TaskRef].
+func (t *localTask) Ref() json.RawMessage { return t.ref }
 
 func (t *localTask) State(context.Context) (TaskState, error) {
 	t.mu.Lock()

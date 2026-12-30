@@ -392,13 +392,14 @@ type TaskAnswerer interface { Answer(ctx, key, Answer) error }
 type TaskOutput interface { Output(ctx, since int64) (text []byte, next int64, err error) }
 type TaskNotifier interface { Changed() <-chan struct{} } // closed when the state changed since obtained
 type TaskAbout interface { About() string }               // what the work is, fixed, with no call to anyone
+type TaskRef interface { Ref() json.RawMessage }          // the work's ref, fixed; see Refs
 ```
 
 `Done` is how a harness learns of the end, in every binding. A remote
 handle closes it from a push where the binding has one, and from polling
 at the owner's interval where it does not.
 
-`TaskAnswerer`, `TaskOutput`, `TaskNotifier` and `TaskAbout` are optional properties of a handle. An
+`TaskAnswerer`, `TaskOutput`, `TaskNotifier`, `TaskAbout` and `TaskRef` are optional properties of a handle. An
 owner implements them on the handle itself: a wrapper that adds one
 hides the others, so an owner that keeps output says so with a field
 (`LocalTasks.KeepOutput`), not a wrapper.
@@ -620,9 +621,24 @@ A producer whose work can outlive its process, or be ended from outside
 it, names it in the started record's `Ref`: for a local process, its
 process group with what tells that group from a later one of the same
 number (the leader's start time, the boot, the host); for a remote job,
-the job's id. It writes it with `SetTaskRef` as soon as it knows it,
-which writes the started record again; a reader takes the latest. Only
-the producer reads it.
+the job's id. It gives it as it starts the task, with
+`ContextWithTaskRef`, or, when it learns it only later, with
+`SetTaskRef`, which writes the started record again; a reader takes the
+latest. Only the producer reads it.
+
+A task's handle has the ref given at its start (`TaskRef`), over MCP too,
+so that a harness that files the started record of another owner's task
+puts it there. On resume the harness hands the record to the tool as
+always, and over MCP the ref goes back to the server with the `tasks/get`
+that looks for the task. The server that ran the work may be gone, killed
+with the harness it ran in; the one in its place finds no such task, ends
+what the ref names, and says so in its error, still -32602.
+
+A ref that comes back is not trusted. A record may be written or changed by
+others, and what tells a process group from a later one can be read of any
+process, so a producer that ends work by its ref puts something in it that
+cannot, and that the work itself shows: a random mark in the environment of the
+process, say. Work without it is let run on, and the answer says so.
 
 A workspace that runs processes for a tool SHOULD expose a durable ref
 for each, and a way to end the work a ref names, so that a resumed
@@ -985,7 +1001,7 @@ trigger, names no record and is not held to it.
 
 | Contract | Go |
 | --- | --- |
-| task handle | `Task`; optional `TaskAnswerer`, `TaskOutput`, `TaskNotifier`, `TaskAbout` |
+| task handle | `Task`; optional `TaskAnswerer`, `TaskOutput`, `TaskNotifier`, `TaskAbout`, `TaskRef` |
 | what a task is about | `ContextWithTaskAbout`, by a tool as it starts one; `AboutOf` |
 | a snapshot | `TaskState`, `TaskStatus` |
 | harness consent to tasks | `Tasks` on the context: `ContextWithTasks`, `TasksFrom` |
@@ -1023,6 +1039,7 @@ Tasks:
 | questions | `inputRequests` |
 | a record | RFC 0001's `RecordMetaKey` in the `_meta` of the `CreateTaskResult`, of the completed task's `result`, and, for a cancelled task, which has no result, of the `tasks/get` result; taken only for a namespace the host asked that server for, as a call's is |
 | what a task is about | `_meta["io.github.christopherdavenport.agenttool/about"]` of the `CreateTaskResult` and of a `tasks/get` result |
+| a task's ref | `_meta["io.github.christopherdavenport.agenttool/ref"]` of the same two results, and of the `tasks/get` request that looks for the task on resume |
 | `Done` | `notifications/tasks` on `subscriptions/listen`, else polling `tasks/get` at `pollIntervalMs` |
 | completed / failed | `result` / `error`, with the same rule |
 | `TaskResumer` | `tasks/get` with the started record's id |
@@ -1263,6 +1280,10 @@ others are not yet. The Status line moves when all of them are.
 - A task may say what it is about, beside where it is: `TaskAbout` on the
   handle, a key in `_meta` over MCP. A list of tasks had the tool's name, the
   ids and the message.
+- A task's handle has its ref: `TaskRef`, given with `ContextWithTaskRef`,
+  and a key in `_meta` over MCP, both ways. The record of a task on another
+  owner's server had none, so a session resumed after its harness was killed
+  could not have the work ended.
 
 ## Changes since 0.5
 

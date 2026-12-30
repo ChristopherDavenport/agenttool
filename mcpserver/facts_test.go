@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -541,6 +542,31 @@ func TestFactsWire(t *testing.T) {
 	}
 	if c.executed.Load() != 0 {
 		t.Error("asking for facts ran a tool")
+	}
+}
+
+// TestFactsImplied: a call that follows from another crosses marked, and
+// one that does not has no member for it, as before there was one.
+func TestFactsImplied(t *testing.T) {
+	want := []agenttool.FactCall{
+		{Args: json.RawMessage(`{"command":"env rm x"}`)},
+		{Args: json.RawMessage(`{"command":"rm x"}`), Text: "rm x", Implied: true},
+	}
+	c := &claimer{t: t}
+	sh := c.tool("sh", c.facts(func(context.Context, json.RawMessage) (agenttool.Facts, error) {
+		return agenttool.Facts{Calls: want}, nil
+	}))
+	f, claims, err := claimsOf(t, roundTrip(t, newServer(t, "claims", sh), mcpclient.WithClaims()), "sh", `{}`)
+	if err != nil || !claims || !reflect.DeepEqual(f.Calls, want) {
+		t.Errorf("read %+v, claims %v, err %v; want %+v", f.Calls, claims, err, want)
+	}
+	got, err := json.Marshal(answerCall(context.Background(), sh, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wire = `{"facts":{"calls":[{"tool":"","args":{"command":"env rm x"}},{"tool":"","args":{"command":"rm x"},"text":"rm x","implied":true}]},"replay":"unknown"}`
+	if string(got) != wire {
+		t.Errorf("sent %s\nwant %s", got, wire)
 	}
 }
 

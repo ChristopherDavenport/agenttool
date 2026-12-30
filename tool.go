@@ -514,10 +514,18 @@ func ReplayOf(ctx context.Context, t Tool, args json.RawMessage) Replay {
 // is that tool's call, as a shell redirect is a write of its target and
 // cat a read of what it reads. Text is what a question about this part
 // shows, and empty leaves it to the reader.
+//
+// Implied says that the call follows from another of the claim's calls,
+// which is listed too, rather than being one of its own: what that call
+// starts, as `rm x` is what `env rm x` starts, or that call by another
+// name, as `/bin/rm x` is `rm x`. False, the zero value, is a call of its
+// own. A reader that does not know the field takes each call as one of
+// its own.
 type FactCall struct {
-	Tool string
-	Args json.RawMessage
-	Text string
+	Tool    string
+	Args    json.RawMessage
+	Text    string
+	Implied bool
 }
 
 // Facts is what a call would touch, as a tool claims it before the call

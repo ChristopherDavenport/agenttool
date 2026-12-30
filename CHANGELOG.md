@@ -5,6 +5,40 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `FactCall.Implied` marks a call of a facts claim that follows from
+  another of the claim's calls: what that one starts (`rm x` of
+  `env rm x`), or that one by another name (`rm x` of `/bin/rm x`). It
+  crosses MCP as `implied` in the `execution/facts` answer, and `facts` of
+  the command line prints it. It is left out when false, so every other
+  claim reads as it did on the wire, and a reader that does not know it
+  takes the call as one more of the claim's. RFC 0001 draft 0.12.
+- Added: a task's handle has the ref its work can be found again by, or ended,
+  once the process that ran it is gone: `TaskRef`, an optional property of a
+  `Task` that `TaskRefOf` reads. A tool gives it with `ContextWithTaskRef` on
+  the context it starts the task with, and `LocalTasks` files it in the started
+  record. It crosses MCP under `TaskRefMetaKey`, in the `_meta` of a task's
+  results, and goes back to the server when mcpclient's `Remote.ResumeTask`, or
+  a tool's `ResumeTask` with a started record, looks for the task:
+  `TasksOptions.FindTask` reads it with `LostTaskRefFrom`, and checks it, since it
+  is what the client says. A wrapper of a `Task` has
+  to pass it on, as it does the other properties. `SetTaskRef`, for a ref learned
+  after the start, is as it was, and does not cross a wire.
+- Changed: what an error of `TasksOptions.FindTask` says beyond
+  `ErrTaskLost` is told to the client, after "Task not found", as one line of at
+  most 1 KiB. It was dropped.
+- Changed: mcpserver asks a client to poll a young task more often: a tenth of
+  the time the server has had it apart, `MinTaskPollInterval` (100 ms) at the least
+  and `TasksOptions.PollInterval` (500 ms by default) at the most, which was
+  asked from the start. A client hears of the end of a task of a second or two
+  in about 50 ms, where it took 250 ms on average, and a task that runs for
+  long is polled as before.
+- Fixed: a server whose `tools/list` names a next page for ever filled
+  mcpclient's memory until the context ended. A list of more than 1,000 pages,
+  or of more than 8 MiB of definitions, is an error now: `Connect` fails, and a
+  refresh keeps the list it had.
+
 ## v0.0.52 - 2026-12-28
 
 - **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses

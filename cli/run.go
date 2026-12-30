@@ -281,9 +281,10 @@ type factsClaim struct {
 
 // factCall is an [agenttool.FactCall].
 type factCall struct {
-	Tool string          `json:"tool"`
-	Args json.RawMessage `json:"args,omitempty"`
-	Text string          `json:"text,omitempty"`
+	Tool    string          `json:"tool"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	Text    string          `json:"text,omitempty"`
+	Implied bool            `json:"implied,omitempty"`
 }
 
 // answerFacts asks tool's claims about one call, and never runs it. A
@@ -311,7 +312,7 @@ func answerFacts(ctx context.Context, tool agenttool.Tool, args json.RawMessage)
 		if f.Calls != nil {
 			a.Facts.Calls = make([]factCall, len(f.Calls))
 			for i, fc := range f.Calls {
-				a.Facts.Calls[i] = factCall{Tool: fc.Tool, Args: fc.Args, Text: fc.Text}
+				a.Facts.Calls[i] = factCall{Tool: fc.Tool, Args: fc.Args, Text: fc.Text, Implied: fc.Implied}
 			}
 		}
 	}

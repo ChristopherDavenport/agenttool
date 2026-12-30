@@ -3,6 +3,7 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -100,6 +101,17 @@ func TestFactsFromAnyServer(t *testing.T) {
 	// keyed needs the idempotency key, which this client does not send.
 	if r := agenttool.ReplayOf(context.Background(), tl, args); r != agenttool.ReplayUnknown {
 		t.Errorf("replay %v, want unknown", r)
+	}
+}
+
+// A server older than implied sends calls without it, and each reads as
+// one of the claim's own.
+func TestFactsWithoutImplied(t *testing.T) {
+	s := connect(t, factsServer(t, `{"facts":{"calls":[{"tool":"read","args":{"path":"a"}},{"tool":"","args":{"command":"b"},"text":"b"}]},"replay":"unknown"}`, false), WithClaims())
+	f, _, err := agenttool.FactsOf(context.Background(), lookup(t, s, "sh"), json.RawMessage(`{"command":"ls"}`))
+	want := []agenttool.FactCall{{Tool: "read", Args: json.RawMessage(`{"path":"a"}`)}, {Args: json.RawMessage(`{"command":"b"}`), Text: "b"}}
+	if err != nil || !reflect.DeepEqual(f.Calls, want) {
+		t.Errorf("read %+v, %v; want %+v", f.Calls, err, want)
 	}
 }
 

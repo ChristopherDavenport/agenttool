@@ -180,9 +180,10 @@ type factsParams struct {
 }
 
 type factCall struct {
-	Tool string          `json:"tool"`
-	Args json.RawMessage `json:"args,omitempty"`
-	Text string          `json:"text,omitempty"`
+	Tool    string          `json:"tool"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	Text    string          `json:"text,omitempty"`
+	Implied bool            `json:"implied,omitempty"`
 }
 
 type factsClaim struct {
@@ -220,7 +221,7 @@ func (a factsAnswer) claim(hint bool) (agenttool.Facts, bool, error) {
 	if a.Facts.Calls != nil {
 		f.Calls = make([]agenttool.FactCall, len(a.Facts.Calls))
 		for i, c := range a.Facts.Calls {
-			f.Calls[i] = agenttool.FactCall{Tool: c.Tool, Args: rawOrNil(c.Args), Text: c.Text}
+			f.Calls[i] = agenttool.FactCall{Tool: c.Tool, Args: rawOrNil(c.Args), Text: c.Text, Implied: c.Implied}
 		}
 	}
 	return f, true, nil
