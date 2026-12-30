@@ -35,6 +35,9 @@
 // [agenttool.Factual], or [agenttool.Replayable], and answers by asking
 // the server with [FactsMethod] under the caller's context;
 // [Remote.Facts] asks about a model response's calls in one request.
+// Such a server is also sent each call's idempotency key (see
+// [WithClaims]), so a tool of its that answers replay as keyed can be run
+// again.
 // Without either, the server is never asked and its tools make no
 // claim, as before. [WithFactsHints] takes the facts of a server the
 // host does not trust as hints, which a policy reads only to be
@@ -572,7 +575,10 @@ func WithElicitation() Option {
 // run again could have it run twice. With it, a tool the server marks
 // as claiming, on a server that advertises [FactsCapability], asks the
 // server with [FactsMethod]; a server that does not advertise it is
-// never asked either way.
+// never asked either way. It also has each call of the server's tools
+// carry its [agenttool.Call.IdempotencyKey], a string in the request's
+// _meta under "io.github.christopherdavenport.agenttool/idempotency-key",
+// and a keyed replay taken as keyed.
 //
 // What the listing says of sequential, barrier and resource applies without it,
 // since it can only make calls run one after another. A host that does
@@ -1310,6 +1316,10 @@ func AnnotationsOf(t *sdk.Tool) (agenttool.Annotations, bool) {
 // sent, is not sent when its tool changed with the restart, and is never
 // sent twice; see [Remote.sendOn].
 //
+// Call.IdempotencyKey goes in the request's _meta to a server whose
+// claims the host takes; see [WithClaims]. A harness that runs a call of
+// a keyed tool again gives it the same key.
+//
 // A tool that lists an output schema has a successful result's
 // structured content validated against it, a missing one included, and
 // a violation returned as an error beginning "invalid result:" that says
@@ -1390,6 +1400,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		return agenttool.Result{}, fmt.Errorf("mcp: call %q: %w", remote, err)
 	}
 	rounds := 0
+	key := call.IdempotencyKey
 	if cont != nil {
 		w, responses, token, err := s.pending.resume(ctx, remote, args, cont)
 		if err == nil && !s.pending.take(token) {
@@ -1401,6 +1412,15 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		// The retry is the original request, byte for byte.
 		args, params.Arguments = w.raw, w.raw
 		params.InputResponses, params.RequestState, rounds = responses, w.state, w.rounds
+		key = w.key
+	}
+	// Every request of the call is made from params, so each carries the
+	// key, to a server that takes one.
+	if key != "" && s.claimsOn(l) {
+		if params.Meta == nil {
+			params.Meta = sdk.Meta{}
+		}
+		params.Meta[idempotencyKeyMetaKey] = key
 	}
 	before := s.seen.Load()
 	res, err := s.send(ctx, lim, l, notes, params)
@@ -1443,7 +1463,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 					err = fmt.Errorf("arguments: %w", derr)
 					break
 				}
-				token := s.pending.put(&waiting{tool: remote, args: first, raw: slices.Clone(args), state: res.RequestState, shown: r.shown, preset: r.preset, rounds: rounds, until: time.Now().Add(s.opts.questions.ttl)})
+				token := s.pending.put(&waiting{tool: remote, args: first, raw: slices.Clone(args), state: res.RequestState, shown: r.shown, preset: r.preset, rounds: rounds, until: time.Now().Add(s.opts.questions.ttl), key: key})
 				r.notes = append(append(said, notes.all()...), r.notes...)
 				return headed(agenttool.Text(resultText(ref.name, token, r)), s.restartNotice(l)), nil
 			}

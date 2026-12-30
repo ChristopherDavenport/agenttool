@@ -169,6 +169,9 @@ type waiting struct {
 	preset sdk.InputResponseMap
 	rounds int
 	until  time.Time
+	// key is the first call's idempotency key, which the retry carries: it
+	// is that call's request.
+	key string
 }
 
 // questionStore holds what waits for an answer, by token.

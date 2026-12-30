@@ -98,9 +98,9 @@ func TestFactsFromAnyServer(t *testing.T) {
 	if f.Rewrite != nil {
 		t.Errorf("a null rewrite read as %s", f.Rewrite)
 	}
-	// keyed needs the idempotency key, which this client does not send.
-	if r := agenttool.ReplayOf(context.Background(), tl, args); r != agenttool.ReplayUnknown {
-		t.Errorf("replay %v, want unknown", r)
+	// The call's key is sent to such a server, for it to deduplicate on.
+	if r := agenttool.ReplayOf(context.Background(), tl, args); r != agenttool.ReplayKeyed {
+		t.Errorf("replay %v, want keyed", r)
 	}
 }
 

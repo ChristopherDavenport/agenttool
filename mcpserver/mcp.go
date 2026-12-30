@@ -64,6 +64,16 @@ const RecordMetaKey = "io.github.christopherdavenport.agenttool/record"
 // release that predates it, and a test holds the two together.
 const ErrorResultMetaKey = "io.github.christopherdavenport.agenttool/errorResult"
 
+// idempotencyKeyMetaKey is the _meta key of a tools/call whose value is
+// the call's [agenttool.Call.IdempotencyKey]; see [Handler]. It is
+// mcpclient's byte for byte, spelt out here so this module builds against
+// the mcpclient release that predates it, and a test holds the two
+// together.
+const idempotencyKeyMetaKey = "io.github.christopherdavenport.agenttool/idempotency-key"
+
+// maxIdempotencyKey is the most bytes of a key a call is taken with.
+const maxIdempotencyKey = 256
+
 // emptySchema describes a tool that takes no arguments; MCP requires an
 // object schema on every tool. It is agenttool.NoArgsSchema byte for
 // byte, spelt out here so this module builds against the root release
@@ -149,6 +159,22 @@ func (o Options) NewServer(name, version string, tools ...agenttool.Tool) (*sdk.
 // without sharing what belongs to each. It carries the [agenttool.Call]
 // too, as the executor's does, so a tool finds its call with
 // [agenttool.CallFrom] on either side of the boundary.
+//
+// The call's idempotency key is the string the request's _meta has
+// under "io.github.christopherdavenport.agenttool/idempotency-key",
+// which mcpclient sends to a server whose claims its host takes, and ""
+// without one. A value that is not a string, or is longer than 256 bytes,
+// fails the call before the tool runs, since a key dropped would let work
+// run twice.
+//
+// A tool that answers [agenttool.ReplayKeyed] is served as keyed, so it
+// has to tell a repeat by the key alone: a served call's ID is new each
+// time, and its context has nothing of the client's run or record. One
+// that needs more than the key to do so must answer
+// [agenttool.ReplayUnknown] when served. The key is the client's word: a
+// server for several clients that are not to read each other's outcomes
+// keeps its keys apart by who calls, and not by session, since a call run
+// again may come on a new one.
 //
 // A record crosses. A result whose Details implements
 // [agenttool.Recordable] is served with its [agenttool.Record] under
@@ -413,11 +439,14 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 		if req.Params.RequestState != "" {
 			return waiting.resume(ctx, tl.Name(), req)
 		}
-		// The call carries no idempotency key: MCP has none to carry, so
-		// a keyed tool served here deduplicates nothing.
+		key, err := idempotencyKey(req.Params.Meta)
+		if err != nil {
+			return errorResult(err), nil
+		}
 		call := agenttool.Call{
-			ID:   "mcp_" + strconv.FormatInt(callSeq.Add(1), 10),
-			Args: req.Params.Arguments,
+			ID:             "mcp_" + strconv.FormatInt(callSeq.Add(1), 10),
+			Args:           req.Params.Arguments,
+			IdempotencyKey: key,
 		}
 		if len(call.Args) == 0 {
 			call.Args = json.RawMessage("{}")
@@ -486,6 +515,22 @@ func (o Options) Handler(tl agenttool.Tool) (sdk.ToolHandler, error) {
 		waiting.watch(r, req)
 		return waiting.wait(reqCtx, r)
 	}, nil
+}
+
+// idempotencyKey is the key a call's _meta has, "" for none.
+func idempotencyKey(meta sdk.Meta) (string, error) {
+	v, ok := meta[idempotencyKeyMetaKey]
+	if !ok {
+		return "", nil
+	}
+	key, ok := v.(string)
+	switch {
+	case !ok:
+		return "", fmt.Errorf("the call was not run: its idempotency key, %q in _meta, is not a string", idempotencyKeyMetaKey)
+	case len(key) > maxIdempotencyKey:
+		return "", fmt.Errorf("the call was not run: its idempotency key is %d bytes, more than %d", len(key), maxIdempotencyKey)
+	}
+	return key, nil
 }
 
 // resultOf maps what a tool returned to the call's result. A Go error is

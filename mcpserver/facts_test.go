@@ -188,7 +188,7 @@ func TestFactsReplayCarried(t *testing.T) {
 	tools := agenttool.Set(s.Tools())
 	for name, want := range map[string]agenttool.Replay{
 		"sh":    agenttool.ReplaySafe,
-		"keyed": agenttool.ReplayUnknown, // the key does not cross MCP
+		"keyed": agenttool.ReplayKeyed,
 		"plain": agenttool.ReplayUnknown,
 		"bare":  agenttool.ReplayUnknown,
 	} {
@@ -238,7 +238,7 @@ func TestFactsBatch(t *testing.T) {
 	if a := got[4]; !a.Claimed || a.Facts.Calls == nil || len(a.Facts.Calls) != 0 {
 		t.Errorf("nothing: %+v", a)
 	}
-	if a := got[5]; a.Claimed || a.Replay != agenttool.ReplayUnknown {
+	if a := got[5]; a.Claimed || a.Replay != agenttool.ReplayKeyed {
 		t.Errorf("keyed: %+v", a)
 	}
 
@@ -500,7 +500,7 @@ type rawFacts struct {
 
 // TestFactsWire asks as another client would and reads the answers as
 // sent: a name no tool has is an error of its own beside the others,
-// nil calls are null and empty ones [], and keyed is sent as unknown.
+// nil calls are null and empty ones [], and keyed is sent as keyed.
 func TestFactsWire(t *testing.T) {
 	c := &claimer{t: t}
 	server := newServer(t, "claims", c.tools()...)
@@ -528,7 +528,7 @@ func TestFactsWire(t *testing.T) {
 		`{"error":"unknown tool \"missing\"","replay":"unknown"}`,
 		`{"facts":{"calls":null},"replay":"unknown"}`,
 		`{"facts":{"calls":[]},"replay":"unknown"}`,
-		`{"replay":"unknown"}`,
+		`{"replay":"keyed"}`,
 		`{"replay":"unknown"}`,
 		`{"facts":{"calls":[{"tool":"read","args":{"path":".env"},"text":"read .env"},{"tool":"write","args":{"path":"out/x"}},{"tool":"","args":{"command":"ls"}}],"rewrite":{"command":"ls","stamp":"abc"}},"replay":"safe"}`,
 	}
@@ -599,7 +599,7 @@ func TestFactsConstantsMatchClient(t *testing.T) {
 			}
 		}
 	}
-	for name, ours := range map[string]string{"FactsMethod": FactsMethod, "FactsCapability": FactsCapability, "ToolMetaKey": ToolMetaKey} {
+	for name, ours := range map[string]string{"FactsMethod": FactsMethod, "FactsCapability": FactsCapability, "ToolMetaKey": ToolMetaKey, "idempotencyKeyMetaKey": idempotencyKeyMetaKey} {
 		if theirs[name] != ours {
 			t.Errorf("%s: mcpserver %q, mcpclient %q", name, ours, theirs[name])
 		}
