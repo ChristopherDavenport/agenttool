@@ -5,6 +5,20 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: mcpclient's `Remote.ResumeTask` made a new handle each time, with a
+  poll of its own that ran until the task ended or the remote closed, so a
+  client that looked for a task again several times had as many streams of
+  `tasks/get`, and under `WithQuestionsAsResults` answered one question
+  cancel as many times. A task the remote follows now has one handle: it is
+  what `ResumeTask` returns, the call's own included, with the read taken
+  into it, until it ends. A `ResumeTask` the server answers with no such task
+  now also ends that handle, lost, without waiting for its poll to find it.
+  A server built on mcpserver with `TasksOptions.FindTask`, handing back a
+  client's task it found again, so serves it under its own id each time,
+  where the second was served under a new one.
+
 ## v0.0.53 - 2026-12-29
 
 - Added: `FactCall.Implied` marks a call of a facts claim that follows from

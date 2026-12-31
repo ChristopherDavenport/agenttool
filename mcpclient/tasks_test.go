@@ -350,6 +350,15 @@ func TestTasksNoneOnAnOlderProtocol(t *testing.T) {
 			if st, err := held.State(context.Background()); err == nil || errors.Is(err, agenttool.ErrTaskLost) {
 				t.Errorf("held: %+v %v", st, err)
 			}
+			// Nor by looking for it again, which finds no task here.
+			if _, err := r.ResumeTask(context.Background(), "t1"); !errors.Is(err, agenttool.ErrTaskLost) {
+				t.Errorf("found again: %v", err)
+			}
+			select {
+			case <-held.Done():
+				t.Error("looking for the held task ended it")
+			default:
+			}
 			_ = r.Close()
 			if st := waitDone(t, held); !errors.Is(st.Err, agenttool.ErrTaskDetached) || st.Status.Terminal() {
 				t.Errorf("closed: %+v", st)
