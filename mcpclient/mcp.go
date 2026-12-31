@@ -688,6 +688,13 @@ type Remote struct {
 	// ends through endTasks; see [WithTasks].
 	tasksCtx context.Context
 	endTasks context.CancelFunc
+
+	// followed is the handle on each task followed, by its id, so that a
+	// task has one handle and one poll. A handle leaves it as it ends.
+	// followedMu is taken under a handle's mu, and held over the mu of a
+	// handle only before that handle is in followed.
+	followedMu sync.Mutex
+	followed   map[string]*remoteTask
 }
 
 // claimEntry is what the remote keeps of a listed tool to answer

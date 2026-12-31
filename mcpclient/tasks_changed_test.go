@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -22,6 +23,30 @@ type scriptedTasks struct {
 	// it came but only once hold is closed; held is told when one waits.
 	hold chan struct{}
 	held chan struct{}
+	// updates counts the tasks/update it is sent; with keepAsking they leave
+	// the question where it was.
+	updates    int
+	keepAsking bool
+	// lost makes a tasks/get say the server has no such task.
+	lost bool
+}
+
+func (s *scriptedTasks) say(message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.task.StatusMessage = message
+}
+
+func (s *scriptedTasks) lose(lost bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lost = lost
+}
+
+func (s *scriptedTasks) updated() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updates
 }
 
 func (s *scriptedTasks) set(status string, ask ...string) {
@@ -55,11 +80,14 @@ func newScriptedRemote(t *testing.T, st *scriptedTasks, opts ...Option) *Remote 
 		st.mu.Lock()
 		st.gets++
 		snap := st.task
-		hold := st.hold
+		hold, held, lost := st.hold, st.held, st.lost
 		st.mu.Unlock()
 		if hold != nil {
-			st.held <- struct{}{}
+			held <- struct{}{}
 			<-hold
+		}
+		if lost {
+			return nil, &jsonrpc.Error{Code: tasksCodeLost, Message: "Task not found"}
 		}
 		return &taskResult{ResultType: "complete", wireTask: snap}, nil
 	}); err != nil {
@@ -69,7 +97,10 @@ func newScriptedRemote(t *testing.T, st *scriptedTasks, opts ...Option) *Remote 
 	if err := sdk.AddReceivingCustomMethod(srv, TasksUpdateMethod, func(_ context.Context, _ *sdk.ServerSession, p *updateTaskParams) (*emptyTaskResult, error) {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		st.task.Status, st.task.InputRequests = "working", nil
+		st.updates++
+		if !st.keepAsking {
+			st.task.Status, st.task.InputRequests = "working", nil
+		}
 		return &emptyTaskResult{ResultType: "complete"}, nil
 	}); err != nil {
 		t.Fatal(err)

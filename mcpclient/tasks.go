@@ -545,29 +545,70 @@ func (s *Remote) taskCallResult(res *sdk.CallToolResult, wt wireTask, imm string
 
 // ResumeTask returns a handle on the server's task id, which a call of
 // this remote handed back before, read again with tasks/get. A task the
-// server no longer has is [agenttool.ErrTaskLost], and so is any on a
-// session of a protocol before 2026-07-28, which has no tasks. The ref a
-// started record has for the task, on ctx ([agenttool.ContextWithLostTaskRef]), goes
-// to the server with the read: one that no longer has the task may end the work
-// it names, and the error then says so.
+// remote follows has one handle: while the remote holds it, from the call
+// or an earlier ResumeTask, that one is returned, with this read taken into
+// it, and is polled as before. A handle that has ended is not held, and a
+// new one is made.
 //
-// A handle already held is not lost by a restart onto such a session, which
-// may be for a while, as after a failed server/discover: it is unread, as
-// from a server out of reach, and followed again if a later restart has
-// tasks. It is polled until then, with no limit of its own, and ends
-// detached when the remote closes.
+// A task the server no longer has is [agenttool.ErrTaskLost], and a handle
+// held on it ends, lost, as its own poll would have it. The ref a started
+// record has for the task, on ctx ([agenttool.ContextWithLostTaskRef]), goes
+// to the server with the read: one that no longer has the task may end the
+// work it names, and the error then says so.
+//
+// On a session of a protocol before 2026-07-28, which has no tasks, any id is
+// [agenttool.ErrTaskLost] too, but a handle already held is not lost by a
+// restart onto such a session, which may be for a while, as after a failed
+// server/discover: it is unread, as from a server out of reach, and followed
+// again if a later restart has tasks. It is polled until then, with no limit
+// of its own, and ends detached when the remote closes.
 func (s *Remote) ResumeTask(ctx context.Context, id string) (agenttool.Task, error) {
 	if !s.opts.tasks {
 		return nil, agenttool.ErrTaskLost
 	}
+	// The handle held before the read, and the epoch the read begins under.
+	held, epoch := s.heldTask(id)
+	began := time.Now()
 	wt, meta, err := s.getTask(ctx, id)
+	if held != nil && errors.Is(err, agenttool.ErrTaskLost) {
+		held.end(err)
+	}
+	// Said of this read only: the handle held is not lost by it.
 	if errors.Is(err, errNoTasksProtocol) {
 		err = fmt.Errorf("%w: %w", agenttool.ErrTaskLost, err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return s.newRemoteTask(wt, meta), nil
+	t, made := s.follow(wt, meta)
+	if !made {
+		// A handle made while the read was out, or one that has taken a
+		// later read since, may know more: under an epoch older than any,
+		// only an end is taken.
+		if t != held || t.readSince(began) {
+			epoch = -1
+		}
+		t.set(wt, false, epoch)
+	}
+	return t.handle, nil
+}
+
+// heldTask is the handle held on the task id, nil for none, and its epoch.
+func (s *Remote) heldTask(id string) (*remoteTask, int) {
+	s.followedMu.Lock()
+	t := s.followed[id]
+	s.followedMu.Unlock()
+	if t == nil {
+		return nil, 0
+	}
+	return t, t.currentEpoch()
+}
+
+// unfollow lets go of the handle t, which has ended; t.mu is held.
+func (s *Remote) unfollow(t *remoteTask) {
+	s.followedMu.Lock()
+	defer s.followedMu.Unlock()
+	delete(s.followed, t.id)
 }
 
 // tasksSession reports whether session is of a revision that has tasks.
@@ -618,6 +659,9 @@ type remoteTask struct {
 	ref   json.RawMessage
 	done  chan struct{}
 	kick  chan struct{}
+	// handle is what the remote hands out: the task, or the task with its
+	// output.
+	handle agenttool.Task
 
 	mu       sync.Mutex
 	last     agenttool.TaskState
@@ -637,8 +681,21 @@ type remoteTask struct {
 }
 
 // newRemoteTask is the handle on the task wt, from a result whose _meta
-// is meta: one that names its output is a [remoteOutputTask].
+// is meta: the one held on it, else a new one.
 func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
+	t, _ := s.follow(wt, meta)
+	return t.handle
+}
+
+// follow returns the handle held on the task wt. With none held it makes
+// one from wt and meta, holds it, starts its poll and reports true; one
+// whose meta names its output is a [remoteOutputTask].
+func (s *Remote) follow(wt wireTask, meta sdk.Meta) (*remoteTask, bool) {
+	s.followedMu.Lock()
+	defer s.followedMu.Unlock()
+	if t, ok := s.followed[wt.TaskID]; ok {
+		return t, false
+	}
 	about, _ := meta[TaskAboutMetaKey].(string)
 	t := &remoteTask{s: s, id: wt.TaskID, about: agenttool.AboutOf(said{about: about}), done: make(chan struct{}), kick: make(chan struct{}, 1)}
 	if v, ok := meta[TaskRefMetaKey]; ok {
@@ -649,11 +706,16 @@ func (s *Remote) newRemoteTask(wt wireTask, meta sdk.Meta) agenttool.Task {
 	if agenttool.TaskStatus(wt.Status).Terminal() {
 		t.kick <- struct{}{}
 	}
-	go t.poll(s.tasksCtx)
+	t.handle = t
 	if uri, ok := meta[TaskOutputMetaKey].(string); ok && uri != "" {
-		return &remoteOutputTask{remoteTask: t, uri: uri}
+		t.handle = &remoteOutputTask{remoteTask: t, uri: uri}
 	}
-	return t
+	if s.followed == nil {
+		s.followed = map[string]*remoteTask{}
+	}
+	s.followed[t.id] = t
+	go t.poll(s.tasksCtx)
+	return t, true
 }
 
 // remoteOutputTask is a remote task whose server keeps its output. It
@@ -753,6 +815,13 @@ func sameState(a, b agenttool.TaskState) bool {
 	return true
 }
 
+// readSince reports whether a read of the task has been taken since at.
+func (t *remoteTask) readSince(at time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fresh.After(at)
+}
+
 func (t *remoteTask) snapshot() agenttool.TaskState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -792,6 +861,7 @@ func (t *remoteTask) set(wt wireTask, seed bool, epoch int) bool {
 	}
 	if st.Status.Terminal() {
 		t.ended = true
+		t.s.unfollow(t)
 		close(t.done)
 		changed = true
 	}
@@ -817,6 +887,7 @@ func (t *remoteTask) end(err error) {
 	t.last.Err = err
 	t.last.Message = err.Error()
 	t.ended = true
+	t.s.unfollow(t)
 	close(t.done)
 	t.notifyLocked()
 }
