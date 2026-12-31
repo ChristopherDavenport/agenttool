@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.54 - 2026-12-31
 
 - Fixed: mcpclient's `Remote.ResumeTask` made a new handle each time, with a
   poll of its own that ran until the task ended or the remote closed, so a
