@@ -729,8 +729,20 @@ type callPlan struct {
 }
 
 // Connect opens one session over t, lists its tools and returns the
-// remote. The caller closes it. The context bounds the connection and
-// the initial listing only.
+// remote. The caller closes it.
+//
+// ctx bounds the connect and the first listing, never the connection:
+// ending it once Connect has returned leaves the session open, until it
+// ends on its own or [Remote.Close] ends it. A ctx that ends before
+// Connect returns, one already ended or one that ends as the connect
+// succeeds among them, fails it with an error wrapping ctx's, and what
+// was opened is closed.
+//
+// A transport may hold its connection under the context it is connected
+// with, as the SDK's HTTP+SSE one holds its event stream, so t is not
+// given ctx itself. Its context carries ctx's values, has no deadline,
+// and is cancelled, with ctx's cause, only if ctx ends before Connect
+// returns.
 func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, error) {
 	o := options{client: sdk.Implementation{Name: "agenttool", Version: "0"}}
 	for _, opt := range opts {
@@ -815,8 +827,21 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 		s.sessionOpts = &sdk.ClientSessionOptions{ProtocolVersion: o.protocolVersion}
 	}
 	s.client = client
-	session, err := client.Connect(ctx, t, s.sessionOpts)
+	// The connection's own context, which ctx cancels until unbind.
+	held, end := context.WithCancelCause(context.WithoutCancel(ctx))
+	unbind := context.AfterFunc(ctx, func() { end(context.Cause(ctx)) })
+	if ctx.Err() != nil {
+		// AfterFunc runs on a goroutine of its own, too late for a ctx
+		// that has ended already.
+		end(context.Cause(ctx))
+	}
+	session, err := client.Connect(held, t, s.sessionOpts)
 	if err != nil {
+		if !unbind() && !errors.Is(err, ctx.Err()) {
+			// held says only that it was cancelled, a deadline's too.
+			err = fmt.Errorf("%w: %w", err, ctx.Err())
+		}
+		end(nil)
 		return nil, fmt.Errorf("mcp: connect: %w", err)
 	}
 	// The session is the remote's before its tools are listed, since a
@@ -828,11 +853,18 @@ func Connect(ctx context.Context, t sdk.Transport, opts ...Option) (*Remote, err
 	// Released however Connect ends: a session it discards was never
 	// adopted, and its end is not reported.
 	defer l.release()
-	if err := s.adopt(ctx, l); err != nil {
+	err = s.adopt(ctx, l)
+	// A ctx that ended during the listing has cancelled held, whatever
+	// the listing made of it.
+	if !unbind() && err == nil {
+		err = fmt.Errorf("mcp: connect: %w", ctx.Err())
+	}
+	if err != nil {
 		s.mu.Lock()
 		s.closed = true
 		s.mu.Unlock()
 		_ = session.Close()
+		end(nil)
 		return nil, err
 	}
 	return s, nil

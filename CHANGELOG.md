@@ -5,6 +5,20 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: mcpclient's `Connect` gave its context to the transport, and the SDK's
+  HTTP+SSE transport holds its event stream under the context it is connected
+  with, so ending that context after `Connect` had returned, as a timeout's
+  deferred cancel does, ended the server: every later call failed with `EOF`.
+  The context now bounds the connect and the first listing alone. The
+  transport's context carries its values, has no deadline, and is cancelled
+  only if it ends before `Connect` returns. A context that ends as the connect
+  succeeds now fails it and closes the session, and a deadline that passes
+  while an HTTP+SSE server initializes is reported as
+  `context.DeadlineExceeded` rather than as `EOF`. A transport that relied on
+  that context to end a live connection now lasts until `Remote.Close`.
+
 ## v0.0.54 - 2026-12-31
 
 - Fixed: mcpclient's `Remote.ResumeTask` made a new handle each time, with a
