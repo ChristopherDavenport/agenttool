@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.56 - 2027-01-01
 
 - Added: a call's idempotency key crosses MCP between mcpclient and mcpserver, in
   the `tools/call`'s `_meta` under
