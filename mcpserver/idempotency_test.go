@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -230,4 +232,33 @@ func TestIdempotencyKeyAcrossQuestions(t *testing.T) {
 			t.Errorf("sent %q, want k1 twice", got)
 		}
 	})
+}
+
+// A long key reaches the tool behind a relay as the one digest, which the
+// relay is given as its call's key and sends on as it is.
+func TestIdempotencyKeyThroughARelay(t *testing.T) {
+	key := strings.Repeat("k", 300)
+	sum := sha256.Sum256([]byte(key))
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	far := newServer(t, "far", keyTool(false))
+	farSent := sentKeys(far)
+	near := newServer(t, "near", roundTrip(t, far, mcpclient.WithClaims()).Tools()...)
+	nearSent := sentKeys(near)
+	s := roundTrip(t, near, mcpclient.WithClaims())
+	tl, ok := agenttool.Set(s.Tools()).Lookup("deploy")
+	if !ok {
+		t.Fatal("no deploy tool")
+	}
+	if got := agenttool.ReplayOf(context.Background(), tl, json.RawMessage(`{}`)); got != agenttool.ReplayKeyed {
+		t.Errorf("replay %v, want keyed", got)
+	}
+	res, err := deployKeyed(t, s, context.Background(), key)
+	if want := fmt.Sprintf("%q %q", digest, digest); err != nil || res.Output.Text != want {
+		t.Errorf("the tool said %q, %v; want %q", res.Output.Text, err, want)
+	}
+	for hop, sent := range map[string][]string{"near": nearSent(), "far": farSent()} {
+		if !reflect.DeepEqual(sent, []string{digest}) {
+			t.Errorf("%s was sent %q, want %q", hop, sent, digest)
+		}
+	}
 }

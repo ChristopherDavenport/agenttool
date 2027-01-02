@@ -163,9 +163,12 @@ func (o Options) NewServer(name, version string, tools ...agenttool.Tool) (*sdk.
 // The call's idempotency key is the string the request's _meta has
 // under "io.github.christopherdavenport.agenttool/idempotency-key",
 // which mcpclient sends to a server whose claims its host takes, and ""
-// without one. A value that is not a string, or is longer than 256 bytes,
-// fails the call before the tool runs, since a key dropped would let work
-// run twice.
+// without one. mcpclient sends a key over 256 bytes as "sha256:" and the
+// hex of its SHA-256, so a tool treats the key as opaque. A value that is
+// not a string, or is longer than 256 bytes, fails the call before the
+// tool runs, since a key dropped would let work run twice. A retry that
+// answers the server's questions is the first request's call going on:
+// that request's key stands, and the retry's is not read.
 //
 // A tool that answers [agenttool.ReplayKeyed] is served as keyed, so it
 // has to tell a repeat by the key alone: a served call's ID is new each

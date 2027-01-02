@@ -2,6 +2,8 @@ package mcpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,8 +31,26 @@ const FactsCapability = "io.github.christopherdavenport.agenttool/facts"
 // that has one to a server whose claims the host takes ([WithClaims]) and
 // that advertises [FactsCapability]; no other server is sent a key. A call
 // run as a task carries it, and so does each request of a call that
-// answers a server's questions. mcpserver's is this string byte for byte.
+// answers a server's questions. A long key goes as its digest; see
+// [wireKey]. mcpserver's is this string byte for byte.
 const idempotencyKeyMetaKey = "io.github.christopherdavenport.agenttool/idempotency-key"
+
+// maxIdempotencyKey is the most bytes of a key sent as it is, and the
+// most mcpserver takes.
+const maxIdempotencyKey = 256
+
+// wireKey is key as a request carries it: key itself, or, over
+// maxIdempotencyKey bytes, "sha256:" and the hex of its SHA-256, so a
+// server's limit does not fail a call for the length of the ID a model's
+// provider gave it. The same key gives the same string, which is short
+// enough that a relay sends it on unchanged.
+func wireKey(key string) string {
+	if len(key) <= maxIdempotencyKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
 
 // ToolMetaKey is the _meta key of a listed tool under which mcpserver
 // puts the tool's properties MCP has no field for; see [ToolMeta].

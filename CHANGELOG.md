@@ -11,10 +11,13 @@ versions may break the API.
   the `tools/call`'s `_meta` under
   `io.github.christopherdavenport.agenttool/idempotency-key`. mcpclient sends
   `Call.IdempotencyKey` only to a server whose claims the host takes
-  (`WithClaims`) and that advertises `FactsCapability`; a call run as a task,
-  or retried to answer the server's questions, carries it. mcpserver puts it in
-  `Call.IdempotencyKey`, and fails, before the tool runs, a call whose key is
-  not a string or is longer than 256 bytes. RFC 0001 draft 0.13.
+  (`WithClaims`) and that advertises `FactsCapability`. Every call to such a
+  server that has a key carries it, of a keyed tool or not; so does a call run
+  as a task, or retried to answer the server's questions. A key over 256 bytes
+  is sent as `sha256:` and the hex of its SHA-256, so a served tool treats the
+  key as opaque. mcpserver puts it in `Call.IdempotencyKey`, and fails, before
+  the tool runs, a call whose key is not a string or is longer than 256 bytes.
+  RFC 0001 draft 0.13.
 - Changed: a tool that answers `ReplayKeyed` is served as `keyed`, and mcpclient
   under `WithClaims` reads it as `ReplayKeyed`; both sides had it as
   `ReplayUnknown`. A harness that runs a cut-off call again where its tool says

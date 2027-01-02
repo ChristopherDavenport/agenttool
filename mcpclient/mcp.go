@@ -578,7 +578,12 @@ func WithElicitation() Option {
 // never asked either way. It also has each call of the server's tools
 // carry its [agenttool.Call.IdempotencyKey], a string in the request's
 // _meta under "io.github.christopherdavenport.agenttool/idempotency-key",
-// and a keyed replay taken as keyed.
+// and a keyed replay taken as keyed. A key over 256 bytes is sent as
+// "sha256:" and the hex of its SHA-256, the same string each time, so the
+// server's tool may see that and not the harness's key, and treats a key
+// as opaque. A server restarted without the capability lists every tool
+// differently, so a call decided before is refused with [ErrToolChanged]
+// rather than sent without its key.
 //
 // What the listing says of sequential, barrier and resource applies without it,
 // since it can only make calls run one after another. A host that does
@@ -1420,7 +1425,7 @@ func (s *Remote) call(ctx context.Context, ref toolRef, plan callPlan, call agen
 		if params.Meta == nil {
 			params.Meta = sdk.Meta{}
 		}
-		params.Meta[idempotencyKeyMetaKey] = key
+		params.Meta[idempotencyKeyMetaKey] = wireKey(key)
 	}
 	before := s.seen.Load()
 	res, err := s.send(ctx, lim, l, notes, params)
