@@ -631,8 +631,18 @@ make no claim, as before. Sequential and resource come from the listing either w
 since they can only make calls run one after another, so a host no
 longer names them for an `mcpserver` tool. A `WithResource` the host
 gives still wins, since the host sees every server it composes.
-`keyed` replay reads as `unknown` over MCP, because the idempotency
-key does not cross.
+
+Under `WithClaims` a `keyed` replay reads as `keyed`, and each call of
+the server's tools carries its `Call.IdempotencyKey` in `_meta` under
+`io.github.christopherdavenport.agenttool/idempotency-key`, so a harness
+can run a call again with the key the first attempt had. No other server
+is sent a key. A key over 256 bytes is sent as `sha256:` and the hex of
+its SHA-256, the same string each time, so a served tool may see that and
+not the harness's key, and treats a key as opaque. `mcpserver` puts it in
+the served call's `Call.IdempotencyKey`, and refuses, before the tool
+runs, a call whose key is not a string or is longer than 256 bytes. A
+served call's ID is new each time, so a served tool that answers `keyed`
+has to tell a repeat by the key alone.
 
 A host can speak more than MCP to a server it runs, such as an
 executor that also starts processes for it. The SDK sends a JSON-RPC

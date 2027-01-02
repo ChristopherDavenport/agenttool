@@ -5,6 +5,29 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: a call's idempotency key crosses MCP between mcpclient and mcpserver, in
+  the `tools/call`'s `_meta` under
+  `io.github.christopherdavenport.agenttool/idempotency-key`. mcpclient sends
+  `Call.IdempotencyKey` only to a server whose claims the host takes
+  (`WithClaims`) and that advertises `FactsCapability`. Every call to such a
+  server that has a key carries it, of a keyed tool or not; so does a call run
+  as a task, or retried to answer the server's questions. A key over 256 bytes
+  is sent as `sha256:` and the hex of its SHA-256, so a served tool treats the
+  key as opaque. mcpserver puts it in `Call.IdempotencyKey`, and fails, before
+  the tool runs, a call whose key is not a string or is longer than 256 bytes.
+  RFC 0001 draft 0.13.
+- Changed: a tool that answers `ReplayKeyed` is served as `keyed`, and mcpclient
+  under `WithClaims` reads it as `ReplayKeyed`; both sides had it as
+  `ReplayUnknown`. A harness that runs a cut-off call again where its tool says
+  it is safe to will now run these again, with the first attempt's key. A served
+  call's ID is new each time: a served tool that cannot tell a repeat by the key
+  alone must answer `ReplayUnknown`. A call cut off before both sides were
+  upgraded never sent its key, so running it again afterwards can run it twice.
+  An older mcpclient still reads `keyed` as unknown, and an older mcpserver never
+  says it.
+
 ## v0.0.55 - 2026-12-31
 
 - Fixed: mcpclient's `Connect` gave its context to the transport, and the SDK's

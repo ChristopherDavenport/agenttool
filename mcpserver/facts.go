@@ -36,11 +36,12 @@ import (
 // another of them ([agenttool.FactCall]) and absent otherwise, and
 // rewrite absent for none; error in
 // facts' place when the claim failed or no tool has the name; neither
-// when the tool makes no claim. Replay is "safe" or "unknown", the
-// tool's answer for the call, and is there for every tool the server
-// serves. A tool's "keyed" answer is sent as "unknown", since MCP
-// carries no idempotency key and a call this package serves has none to
-// deduplicate on.
+// when the tool makes no claim. Replay is "safe", "keyed" or "unknown",
+// the tool's answer for the call, and is there for every tool the server
+// serves. A "keyed" tool deduplicates on the call's idempotency key,
+// which a tools/call gives in its _meta (see [Handler]); a client that
+// sends none reads "keyed" as unknown, as mcpclient did before it sent
+// one.
 //
 // Answering never acts: the handler asks each tool's claims and never
 // runs Execute.
@@ -286,7 +287,7 @@ func answerCall(ctx context.Context, tl agenttool.Tool, args json.RawMessage) fa
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
-	a := factsAnswer{Replay: servedReplay(agenttool.ReplayOf(ctx, tl, args)).String()}
+	a := factsAnswer{Replay: agenttool.ReplayOf(ctx, tl, args).String()}
 	f, claims, err := agenttool.FactsOf(ctx, tl, args)
 	switch {
 	case !claims:
@@ -297,15 +298,6 @@ func answerCall(ctx context.Context, tl agenttool.Tool, args json.RawMessage) fa
 		a.Hint = f.Hint
 	}
 	return a
-}
-
-// servedReplay is the replay a served call can claim: keyed needs the
-// idempotency key, which MCP does not carry, so it reads as unknown.
-func servedReplay(r agenttool.Replay) agenttool.Replay {
-	if r == agenttool.ReplayKeyed {
-		return agenttool.ReplayUnknown
-	}
-	return r
 }
 
 // claimOf puts f on the wire, keeping nil calls apart from empty ones.

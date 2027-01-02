@@ -2,6 +2,8 @@ package mcpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,33 @@ const FactsMethod = "execution/facts"
 // server answers [FactsMethod]. A server that does not advertise it is
 // never asked, and its tools make no claim.
 const FactsCapability = "io.github.christopherdavenport.agenttool/facts"
+
+// idempotencyKeyMetaKey is the _meta key under which a tools/call carries
+// [agenttool.Call.IdempotencyKey], a string, for a tool that answers
+// [agenttool.ReplayKeyed] to deduplicate on. It is sent with every call
+// that has one to a server whose claims the host takes ([WithClaims]) and
+// that advertises [FactsCapability]; no other server is sent a key. A call
+// run as a task carries it, and so does each request of a call that
+// answers a server's questions. A long key goes as its digest; see
+// [wireKey]. mcpserver's is this string byte for byte.
+const idempotencyKeyMetaKey = "io.github.christopherdavenport.agenttool/idempotency-key"
+
+// maxIdempotencyKey is the most bytes of a key sent as it is, and the
+// most mcpserver takes.
+const maxIdempotencyKey = 256
+
+// wireKey is key as a request carries it: key itself, or, over
+// maxIdempotencyKey bytes, "sha256:" and the hex of its SHA-256, so a
+// server's limit does not fail a call for the length of the ID a model's
+// provider gave it. The same key gives the same string, which is short
+// enough that a relay sends it on unchanged.
+func wireKey(key string) string {
+	if len(key) <= maxIdempotencyKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
 
 // ToolMetaKey is the _meta key of a listed tool under which mcpserver
 // puts the tool's properties MCP has no field for; see [ToolMeta].
@@ -161,10 +190,11 @@ type FactsAnswer struct {
 	// Err is the claim's error: a call nothing can be said about, which
 	// a policy must not allow. A tool the remote does not have is one.
 	Err error
-	// Replay is whether the call may run again. It is
-	// [agenttool.ReplayKeyed] never, since the idempotency key does not
-	// cross MCP, and [agenttool.ReplayUnknown] for a tool the server does
-	// not mark as answering.
+	// Replay is whether the call may run again. A call of a tool that
+	// answers [agenttool.ReplayKeyed] may with the key the first attempt
+	// carried, which the remote sends (see [WithClaims]). It is
+	// [agenttool.ReplayUnknown] for a tool the server does not mark as
+	// answering, and without [WithClaims].
 	Replay agenttool.Replay
 }
 
@@ -227,12 +257,15 @@ func (a factsAnswer) claim(hint bool) (agenttool.Facts, bool, error) {
 	return f, true, nil
 }
 
-// replay reads one answer's replay. Keyed is unknown here, since this
-// client sends no idempotency key for the server's tool to deduplicate
-// on, and a value this package does not know is unknown too.
+// replay reads one answer's replay, which is taken only under
+// [WithClaims], where the call's idempotency key is sent for a keyed
+// tool to deduplicate on. A value this package does not know is unknown.
 func (a factsAnswer) replay() agenttool.Replay {
-	if a.Replay == agenttool.ReplaySafe.String() {
+	switch a.Replay {
+	case agenttool.ReplaySafe.String():
 		return agenttool.ReplaySafe
+	case agenttool.ReplayKeyed.String():
+		return agenttool.ReplayKeyed
 	}
 	return agenttool.ReplayUnknown
 }
